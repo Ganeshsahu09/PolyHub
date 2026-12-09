@@ -31,8 +31,10 @@ export function useMyOrders() {
     try {
       await api.post(`/orders/${orderId}/cancel`);
       await refresh();
+      return true;
     } catch (err) {
       setCancelError(err.message);
+      return false;
     } finally {
       setCancellingId(null);
     }

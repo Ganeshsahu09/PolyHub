@@ -1,18 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 
-// Haversine distance in km — mirrors MatchingService on the backend so the
-// dashboard can show "X km away" without a dedicated endpoint for it.
-function distanceKm(lat1, lon1, lat2, lon2) {
-  if ([lat1, lon1, lat2, lon2].some((v) => v == null)) return null;
-  const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
+const fulfillmentStages = ["MATCHED", "PRINTING", "PRINT_COMPLETED", "QUALITY_PASSED", "PACKAGED"];
 
 function formatMinutes(min) {
   if (min == null) return null;
@@ -21,32 +10,40 @@ function formatMinutes(min) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-function shapeJob(job, profile) {
+function shapeJob(job) {
   const order = job.order;
-  const addr = order?.shippingAddress || {};
-  const km = distanceKm(profile?.latitude, profile?.longitude, addr.latitude, addr.longitude);
 
   return {
     id: job.id,
     orderId: order?.id,
-    modelTitle: order?.model?.title || "Untitled model",
+    orderStatus: job.declinedAt ? "DECLINED" : order?.status,
+    model: order?.model,
+    simulated: order?.payment?.status === "SIMULATED_PAID",
+    modelTitle: (order?.model?.title || "Untitled model") + (order?.payment?.status === "SIMULATED_PAID" ? " [LOCAL TEST]" : ""),
     buyer: order?.buyer?.name || "Buyer",
-    material: order?.variant?.material || "—",
+    material: order?.quote?.material || order?.variant?.material || "—",
+    printSettings: order?.quote ? {
+      infillPercent: order.quote.infillPercent,
+      layerMicrons: order.quote.layerMicrons,
+      scalePercent: order.quote.scalePercent,
+      dimensions: order.quote.dimensions,
+    } : null,
     quantity: order?.quantity ?? 1,
-    distanceLabel: km != null ? `${km.toFixed(1)} km away` : null,
-    aiPrintTime: formatMinutes(order?.estimatedPrintTimeMin),
+    distanceLabel: job.distanceKm == null ? null : job.distanceKm === 0 ? "Under 1 km away" : "Approx. " + job.distanceKm + " km away",
+    estimatedPrintTime: formatMinutes(order?.estimatedPrintTimeMin),
     // Payout only exists once a Payment row has been created for the order.
     // Before that (or if it hasn't been marked PAID yet) we're honest that
     // it isn't settled rather than inventing a number.
-    payout:
-      order?.payment?.status === "PAID" ? Number(order.payment.printerPayout) : null,
+    payout: order?.payment?.status === "PAID" && order.payment.printerPayout != null
+      ? Number(order.payment.printerPayout)
+      : null,
     acceptedAt: job.acceptedAt,
-    startedAt: job.startedAt,
-    completedAt: job.completedAt,
+    qualityResult: job.qualityResult,
+    shipment: job.shipment,
     failureReason: job.failureReason,
-    // 0 = accepted/not started, 1 = printing, 2 = shipped — matches the
-    // three real transitions the backend supports (accept/start/complete).
-    stageIndex: job.completedAt ? 2 : job.startedAt ? 1 : 0,
+    historyAt: order?.deliveredAt || job.shipment?.dispatchedAt || job.declinedAt ||
+      job.inspectedAt || job.completedAt,
+    stageIndex: fulfillmentStages.indexOf(order?.status),
   };
 }
 
@@ -67,7 +64,7 @@ export function usePrinterDashboard(user) {
         api.get("/printers/me/jobs"),
       ]);
       setProfile(myProfile);
-      setJobs(myJobs.map((j) => shapeJob(j, myProfile)));
+      setJobs(myJobs.map(shapeJob));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -79,10 +76,13 @@ export function usePrinterDashboard(user) {
     refresh();
   }, [refresh]);
 
-  async function runAction(jobId, action) {
+  async function runAction(jobId, action, data) {
     setActionError(null);
     try {
-      await api.post(`/printers/me/jobs/${jobId}/status`, { action });
+      const path = `/printers/me/jobs/${jobId}`;
+      if (action === "inspect") await api.post(`${path}/inspection`, data);
+      else if (action === "dispatch") await api.post(`${path}/dispatch`, data);
+      else await api.post(`${path}/status`, { action, ...data });
       await refresh();
     } catch (err) {
       setActionError(err.message);
@@ -90,9 +90,11 @@ export function usePrinterDashboard(user) {
     }
   }
 
-  const incomingJobs = jobs.filter((j) => !j.acceptedAt);
-  const activeJobs = jobs.filter((j) => j.acceptedAt && !j.completedAt && !j.failureReason);
-  const completedJobs = jobs.filter((j) => j.completedAt);
+  const incomingJobs = jobs.filter(j => !j.acceptedAt && j.orderStatus === "MATCHED");
+  const activeJobs = jobs.filter(j => j.acceptedAt && j.stageIndex >= 0 && !j.failureReason);
+  const completedJobs = jobs.filter(j => ["SHIPPED", "DELIVERED"].includes(j.orderStatus));
+  const jobHistory = jobs.filter(j => ["SHIPPED", "DELIVERED", "DISPUTED", "DECLINED"].includes(j.orderStatus))
+    .sort((a, b) => (Date.parse(b.historyAt) || 0) - (Date.parse(a.historyAt) || 0));
 
   const totalEarnings = completedJobs.reduce((sum, j) => sum + (j.payout || 0), 0);
 
@@ -100,7 +102,7 @@ export function usePrinterDashboard(user) {
     profile,
     incomingJobs,
     activeJobs,
-    completedJobs,
+    jobHistory,
     loading,
     error,
     actionError,
@@ -110,11 +112,7 @@ export function usePrinterDashboard(user) {
       setProfile(updated);
       return updated;
     },
-    accept: (jobId) => runAction(jobId, "accept"),
-    decline: (jobId) => runAction(jobId, "decline"),
-    start: (jobId) => runAction(jobId, "start"),
-    complete: (jobId) => runAction(jobId, "complete"),
-    fail: (jobId) => runAction(jobId, "fail"),
+    runAction,
     stats: {
       activeCount: activeJobs.length,
       completedCount: completedJobs.length,

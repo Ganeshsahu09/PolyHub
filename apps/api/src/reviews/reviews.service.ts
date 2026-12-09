@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateReviewDto } from './dto/create-review.dto';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, PaymentStatus } from '@prisma/client';
+import { verifiedReviewOrder } from './verified-review-order';
 
 @Injectable()
 export class ReviewsService {
@@ -10,13 +11,26 @@ export class ReviewsService {
   async create(reviewerId: string, dto: CreateReviewDto) {
     const order = await this.prisma.order.findUnique({
       where: { id: dto.orderId },
-      include: { printJob: true },
+      include: {
+        model: { select: { designerId: true } },
+        printJob: { select: { printerId: true } },
+        payment: { select: { status: true } },
+      },
     });
     if (!order || order.buyerId !== reviewerId) {
       throw new NotFoundException('Order not found');
     }
     if (order.status !== OrderStatus.DELIVERED) {
       throw new BadRequestException('Can only review delivered orders');
+    }
+    if (order.isDemo || order.payment?.status !== PaymentStatus.PAID) {
+      throw new BadRequestException('Reviews require a real paid order. Simulated orders are excluded.');
+    }
+    if (order.model.designerId === reviewerId || order.printJob?.printerId === reviewerId) {
+      throw new BadRequestException('You cannot review an order you designed or manufactured.');
+    }
+    if (dto.targetType === 'printer' && !order.printJob) {
+      throw new BadRequestException('This order has no printer to review');
     }
 
     const existing = await this.prisma.review.findUnique({ where: { orderId: dto.orderId } });
@@ -43,7 +57,7 @@ export class ReviewsService {
       const allPrinterReviews = await this.prisma.review.findMany({
         where: {
           targetType: 'printer',
-          order: { printJob: { printerId } },
+          order: { ...verifiedReviewOrder, printJob: { printerId } },
         },
       });
       const avg =
@@ -59,7 +73,7 @@ export class ReviewsService {
 
   async listForModel(modelId: string) {
     return this.prisma.review.findMany({
-      where: { modelId, targetType: 'model' },
+      where: { modelId, targetType: 'model', order: verifiedReviewOrder },
       orderBy: { createdAt: 'desc' },
     });
   }

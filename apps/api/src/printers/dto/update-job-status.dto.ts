@@ -1,6 +1,14 @@
-import { IsIn } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+
+const actions = ['accept', 'decline', 'start', 'complete', 'pack', 'fail'] as const;
 
 export class UpdateJobStatusDto {
-  @IsIn(['accept', 'decline', 'start', 'complete', 'fail'])
-  action!: 'accept' | 'decline' | 'start' | 'complete' | 'fail';
+  @IsIn([...actions])
+  action!: (typeof actions)[number];
+
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(500)
+  failureReason?: string;
 }

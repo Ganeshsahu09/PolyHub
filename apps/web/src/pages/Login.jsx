@@ -1,7 +1,8 @@
-import React, { useState, useRef, useEffect } from "react";
-import { useNavigate, Link } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
-import { motion, AnimatePresence, useMotionValue, useSpring, useReducedMotion } from "framer-motion";
+import React, { lazy, Suspense, useState, useRef, useEffect } from "react";
+import { useLocation, useNavigate, Link } from "react-router-dom";
+import { useAuth } from "../context/useAuth";
+import { signInDestination } from "../lib/workspaces";
+import { motion, useMotionValue, useSpring, useReducedMotion } from "framer-motion";
 import {
   Eye,
   EyeOff,
@@ -10,16 +11,8 @@ import {
   Hexagon,
   Sparkles,
   ShieldCheck,
-  Zap,
-  ShoppingBag,
-  Palette,
-  Printer,
-  KeyRound,
-  X,
-  Mail,
-  CheckCircle2,
 } from "lucide-react";
-import Interactive3DBackground from "../components/Interactive3DBackground";
+const Interactive3DBackground = lazy(() => import("../components/Interactive3DBackground"));
 
 /* ── Interactive mouse-tracking glow ── */
 function useMouseGlow(containerRef) {
@@ -44,8 +37,9 @@ function useMouseGlow(containerRef) {
 }
 
 export default function Login() {
-  const { login, mockLogin, loading, error } = useAuth();
+  const { login, loading, error } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const containerRef = useRef(null);
 
   const [email, setEmail] = useState("");
@@ -53,13 +47,6 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [isFocused, setIsFocused] = useState(null);
   const [capsLockActive, setCapsLockActive] = useState(false);
-
-  // Forgot password modal states
-  const [showForgotModal, setShowForgotModal] = useState(false);
-  const [forgotEmail, setForgotEmail] = useState("");
-  const [forgotSending, setForgotSending] = useState(false);
-  const [forgotSent, setForgotSent] = useState(false);
-  const [forgotError, setForgotError] = useState("");
 
   const prefersReducedMotion = useReducedMotion();
   const { smoothX, smoothY } = useMouseGlow(containerRef);
@@ -72,43 +59,18 @@ export default function Login() {
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (loading) return;
     try {
-      const user = await login(email, password);
-      if (user.roles.includes("DESIGNER")) navigate("/designer");
-      else if (user.roles.includes("PRINTER_OWNER")) navigate("/printer");
-      else navigate("/buyer");
+      const user = await login(email.trim(), password);
+      const from = location.state?.from;
+      if (user.requiresEmailVerification) {
+        navigate("/verify-email", { state: { enrollment: user, from } });
+        return;
+      }
+      navigate(signInDestination(user, from), { replace: true, state: { from } });
     } catch {
       // error is captured in context
     }
-  }
-
-  function handleQuickDemo(role) {
-    const user = mockLogin(role);
-    if (user.roles.includes("DESIGNER")) navigate("/designer");
-    else if (user.roles.includes("PRINTER_OWNER")) navigate("/printer");
-    else navigate("/buyer");
-  }
-
-  function handleOpenForgotModal() {
-    setForgotEmail(email || "");
-    setForgotSent(false);
-    setForgotError("");
-    setShowForgotModal(true);
-  }
-
-  async function handleForgotSubmit(e) {
-    e.preventDefault();
-    if (!forgotEmail) {
-      setForgotError("Please enter your registered email address.");
-      return;
-    }
-    setForgotSending(true);
-    setForgotError("");
-
-    // Simulate sending reset email
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    setForgotSending(false);
-    setForgotSent(true);
   }
 
   return (
@@ -119,7 +81,8 @@ export default function Login() {
       className="relative flex min-h-screen items-center justify-center overflow-hidden bg-zinc-950 px-4 py-10"
     >
       {/* ── Real 3D Canvas Background ── */}
-      <Interactive3DBackground />
+      {!prefersReducedMotion && window.matchMedia("(min-width: 900px)").matches &&
+        <Suspense fallback={null}><Interactive3DBackground /></Suspense>}
 
       {/* ── Background Grid & Scanner ── */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -215,6 +178,7 @@ export default function Login() {
               >
                 <input
                   type="email"
+                  autoComplete="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -232,13 +196,7 @@ export default function Login() {
                 <label className="text-xs font-medium text-zinc-300">
                   Password
                 </label>
-                <button
-                  type="button"
-                  onClick={handleOpenForgotModal}
-                  className="text-[11px] font-medium text-teal-400/90 transition-colors hover:text-teal-300 hover:underline"
-                >
-                  Forgot password?
-                </button>
+                <Link to="/forgot-password" className="text-xs font-medium text-teal-300 hover:underline">Forgot password?</Link>
               </div>
               <div
                 className={`relative rounded-xl transition-all duration-200 ${
@@ -247,6 +205,7 @@ export default function Login() {
               >
                 <input
                   type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -283,7 +242,7 @@ export default function Login() {
                 animate={{ opacity: 1, y: 0 }}
                 className="rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-400"
               >
-                {error}
+                <span role="alert">{error}</span>
               </motion.div>
             )}
 
@@ -317,43 +276,6 @@ export default function Login() {
             </motion.button>
           </form>
 
-          {/* Quick Demo Role Section (Instant 1-Click Exploration) */}
-          <div className="mt-6 rounded-2xl border border-zinc-800/80 bg-zinc-950/50 p-3.5">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-300">
-                <Zap className="h-3 w-3 text-teal-400" />
-                Instant Demo Access
-              </span>
-              <span className="text-[10px] text-zinc-500">No backend needed</span>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => handleQuickDemo("BUYER")}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-[11px] font-medium text-zinc-300 transition-all hover:border-teal-500/40 hover:bg-teal-500/10 hover:text-teal-200"
-              >
-                <ShoppingBag className="h-3 w-3 text-teal-400" />
-                Buyer
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickDemo("DESIGNER")}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-[11px] font-medium text-zinc-300 transition-all hover:border-teal-500/40 hover:bg-teal-500/10 hover:text-teal-200"
-              >
-                <Palette className="h-3 w-3 text-teal-400" />
-                Designer
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickDemo("PRINTER_OWNER")}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2 py-2 text-[11px] font-medium text-zinc-300 transition-all hover:border-teal-500/40 hover:bg-teal-500/10 hover:text-teal-200"
-              >
-                <Printer className="h-3 w-3 text-teal-400" />
-                Printer
-              </button>
-            </div>
-          </div>
-
           {/* Divider */}
           <div className="my-5 flex items-center gap-3">
             <div className="h-px flex-1 bg-zinc-800/80" />
@@ -370,124 +292,16 @@ export default function Login() {
             <ArrowRight className="h-3.5 w-3.5 text-zinc-500 transition-all duration-300 group-hover:translate-x-0.5 group-hover:text-teal-400" />
           </Link>
 
+          <Link to="/" className="mt-4 block text-center text-xs text-zinc-400 hover:text-teal-400">Back to homepage</Link>
+
           {/* Security footnote badge */}
           <div className="mt-5 flex items-center justify-center gap-1.5 text-[11px] text-zinc-500">
             <ShieldCheck className="h-3.5 w-3.5 text-teal-400/70" />
-            <span>End-to-end encrypted 3D IP protection</span>
+            <span>Account authentication</span>
           </div>
         </div>
       </motion.div>
 
-      {/* ── Forgot Password Modal ── */}
-      <AnimatePresence>
-        {showForgotModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            {/* Backdrop */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setShowForgotModal(false)}
-              className="absolute inset-0 bg-black/70 backdrop-blur-md"
-            />
-
-            {/* Modal Card */}
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 16 }}
-              transition={{ duration: 0.2, ease: "easeOut" }}
-              className="relative w-full max-w-md overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/95 p-6 shadow-2xl shadow-black/80 backdrop-blur-xl sm:p-7"
-            >
-              {/* Close Button */}
-              <button
-                type="button"
-                onClick={() => setShowForgotModal(false)}
-                className="absolute right-4 top-4 rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-
-              {/* Icon & Title */}
-              <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl bg-teal-400/10 ring-1 ring-teal-400/20 text-teal-400">
-                <KeyRound className="h-5 w-5" />
-              </div>
-
-              <h2 className="text-xl font-bold tracking-tight text-zinc-100">
-                Reset your password
-              </h2>
-              <p className="mt-1 text-xs text-zinc-400">
-                Enter your email address and we'll send you a link to reset your credentials.
-              </p>
-
-              {forgotSent ? (
-                <div className="mt-5 rounded-xl border border-teal-500/30 bg-teal-500/10 p-4 text-center">
-                  <div className="mx-auto mb-2 flex h-8 w-8 items-center justify-center rounded-full bg-teal-400/20 text-teal-300">
-                    <CheckCircle2 className="h-5 w-5" />
-                  </div>
-                  <h3 className="text-sm font-semibold text-teal-200">
-                    Check your inbox
-                  </h3>
-                  <p className="mt-1 text-xs text-zinc-300">
-                    We've dispatched password recovery instructions to:
-                  </p>
-                  <p className="mt-1 font-mono text-xs font-medium text-teal-300 break-all">
-                    {forgotEmail}
-                  </p>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowForgotModal(false)}
-                    className="mt-5 w-full rounded-xl bg-teal-500/20 py-2.5 text-xs font-semibold text-teal-200 ring-1 ring-inset ring-teal-400/40 hover:bg-teal-500/30 transition-all"
-                  >
-                    Back to sign in
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleForgotSubmit} className="mt-5 flex flex-col gap-4">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                      Account email
-                    </label>
-                    <div className="relative">
-                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
-                      <input
-                        type="email"
-                        required
-                        value={forgotEmail}
-                        onChange={(e) => setForgotEmail(e.target.value)}
-                        placeholder="you@example.com"
-                        className="w-full rounded-xl border border-zinc-700/70 bg-zinc-950/80 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition-colors focus:border-teal-400/60 focus:bg-zinc-950"
-                      />
-                    </div>
-                  </div>
-
-                  {forgotError && (
-                    <p className="text-xs text-red-400">{forgotError}</p>
-                  )}
-
-                  <div className="mt-1 flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowForgotModal(false)}
-                      className="rounded-xl border border-zinc-700/60 bg-zinc-800/40 px-4 py-2.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={forgotSending}
-                      className="flex items-center gap-1.5 rounded-xl bg-teal-500/20 px-4 py-2.5 text-xs font-semibold text-teal-200 ring-1 ring-inset ring-teal-400/40 hover:bg-teal-500/30 transition-all disabled:opacity-50"
-                    >
-                      {forgotSending ? "Sending link..." : "Send reset link"}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

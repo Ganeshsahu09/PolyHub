@@ -1,205 +1,124 @@
-import React from "react";
-import { Routes, Route, Navigate, Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useAuth } from "./context/AuthContext";
+import React, { lazy, Suspense } from "react";
+import { Box, PanelsTopLeft } from "lucide-react";
+import { Routes, Route, Navigate, Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useAuth } from "./context/useAuth";
 import ProtectedRoute from "./components/ProtectedRoute";
-import Login from "./pages/Login";
-import Register from "./pages/Register";
-import DiscoverDesigners from "./pages/DiscoverDesigners";
-import DesignerProfile from "./pages/DesignerProfile";
-import BuyerHome from "./components/BuyerHome";
-import SearchResults from "./components/SearchResults";
-import PolyHubModelDetail from "./components/PolyHubModelDetail";
-import DesignerRepo from "./components/DesignerRepo";
-import PrinterDashboard from "./components/PrinterDashboard";
-import BuyerOrders from "./pages/BuyerOrders";
+import { enabledWorkspaces, signInDestination, workspaceContains } from "./lib/workspaces";
+import PreviewProvider from "./components/model-preview/PreviewProvider";
+
+const Login = lazy(() => import("./pages/Login"));
+const Register = lazy(() => import("./pages/Register"));
+const VerifyEmail = lazy(() => import("./pages/VerifyEmail"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword"));
+const LandingPage = lazy(() => import("./pages/LandingPage"));
+const DiscoverDesigners = lazy(() => import("./pages/DiscoverDesigners"));
+const DesignerProfile = lazy(() => import("./pages/DesignerProfile"));
+const BuyerHome = lazy(() => import("./components/BuyerHome"));
+const SearchResults = lazy(() => import("./components/SearchResults"));
+const PolyHubModelDetail = lazy(() => import("./components/PolyHubModelDetail"));
+const DesignerRepo = lazy(() => import("./components/DesignerRepo"));
+const PrinterDashboard = lazy(() => import("./components/PrinterDashboard"));
+const BuyerOrders = lazy(() => import("./pages/BuyerOrders"));
+const Checkout = lazy(() => import("./pages/Checkout"));
+const Payment = lazy(() => import("./pages/Payment"));
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
+const WorkspaceSelection = lazy(() => import("./pages/WorkspaceSelection"));
 
 function BuyerDiscovery() {
   const navigate = useNavigate();
-  return (
-    <BuyerHome
-      onViewChange={(view, modelId) => {
-        if (view === "buyer-detail" || view === "model-detail") {
-          navigate(`/buyer/model/${modelId}`);
-        }
-      }}
-      onSearchSubmit={(query) => {
-        navigate(`/buyer/search?q=${encodeURIComponent(query)}`);
-      }}
-    />
-  );
+  return <BuyerHome onSearchSubmit={(query) => navigate("/buyer/search?q=" + encodeURIComponent(query))} />;
 }
 
 function BuyerSearch() {
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  return (
-    <SearchResults
-      initialQuery={searchParams.get("q") || ""}
-      onViewChange={(view, modelId) => {
-        if (view === "buyer-home") navigate("/buyer");
-        if (view === "buyer-detail" || view === "model-detail") navigate(`/buyer/model/${modelId}`);
-      }}
-    />
-  );
+  const [params] = useSearchParams();
+  const query = params.get("q") || "";
+  return <SearchResults key={query} initialQuery={query} />;
 }
 
-function BuyerModel() {
-  const navigate = useNavigate();
+function ModelPage({ mode = "public" }) {
   const { modelId } = useParams();
-  return (
-    <PolyHubModelDetail
-      modelId={modelId}
-      onViewChange={(view) => {
-        if (view === "buyer-home") navigate("/buyer");
-      }}
-    />
-  );
+  return <PolyHubModelDetail key={mode + modelId} modelId={modelId} mode={mode} />;
 }
 
 function TopNav() {
   const { user, logout } = useAuth();
-  const navigate = useNavigate();
-
+  const { pathname } = useLocation();
   if (!user) return null;
-
-  const roleLinks = [
-    { role: "BUYER", label: "Buyer", path: "/buyer" },
-    { role: "DESIGNER", label: "Designer", path: "/designer" },
-    { role: "PRINTER_OWNER", label: "Printer", path: "/printer" },
-  ].filter((r) => user.roles.includes(r.role));
-
-  return (
-    <div className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between border-b border-zinc-800 bg-zinc-950/90 px-6 py-3 backdrop-blur-md">
-      <div className="flex items-center gap-4">
-        <span className="text-sm font-semibold text-teal-300">PolyHub</span>
-        {roleLinks.map((r) => (
-          <Link key={r.role} to={r.path} className="text-xs font-medium text-zinc-400 hover:text-zinc-100">
-            {r.label}
-          </Link>
-        ))}
-        {user.roles.includes("BUYER") && (
-          <Link to="/buyer/orders" className="text-xs font-medium text-zinc-400 hover:text-zinc-100">
-            My Orders
-          </Link>
-        )}
-        <Link to="/discover" className="text-xs font-medium text-zinc-400 hover:text-zinc-100">
-          Discover
-        </Link>
+  const workspaces = enabledWorkspaces(user);
+  const active = workspaces.find(workspace => workspaceContains(workspace, pathname)) ?? (workspaces.length === 1 ? workspaces[0] : null);
+  const links = active ? [[active.label, active.path]] : [];
+  if (active?.role === "BUYER") links.push(["My Orders", "/buyer/orders"]);
+  links.push(["Catalogue", "/marketplace"], ["Discover Designers", "/discover"]);
+  return <header className="site-header">
+    <div className="site-width flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
+      <Link to="/" className="flex shrink-0 items-center gap-2 font-semibold text-zinc-100">
+        <Box size={18} className="text-teal-300" aria-hidden="true" /> PolyHub
+      </Link>
+      <div className="ml-auto flex flex-wrap items-center gap-2 sm:order-3">
+        {user.isDemo && <span className="rounded border border-amber-300/30 px-2 py-1 text-xs text-amber-200">Demo account</span>}
+        {!user.isDemo && !user.emailVerified && <Link to="/verify-email" className="button-secondary text-xs">Verify email</Link>}
+        {!user.roles.includes("ADMIN") && (!user.isDemo || workspaces.length > 1) &&
+          <Link to="/workspaces" className="button-secondary shrink-0 text-xs">
+            <PanelsTopLeft size={15} aria-hidden="true" /> {workspaces.length > 1 ? "Switch Workspace" : "Workspaces"}
+          </Link>}
+        <button type="button" className="button-secondary text-xs" onClick={() => { logout(); window.location.replace("/"); }}>Log out</button>
       </div>
-      <div className="flex items-center gap-3">
-        <span className="text-xs text-zinc-500">{user.email}</span>
-        <button
-          onClick={() => {
-            logout();
-            navigate("/login");
-          }}
-          className="rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-        >
-          Log out
-        </button>
-      </div>
+      <nav aria-label="PolyHub workspaces" className="order-3 flex w-full items-center gap-1 overflow-x-auto sm:order-2 sm:w-auto sm:flex-1">
+        {links.map(([label, path]) => <NavLink key={path} to={path} end={path === "/buyer"}
+          className={({isActive}) => "nav-link " + (isActive ? "nav-link-active" : "")}>{label}</NavLink>)}
+      </nav>
     </div>
-  );
+  </header>;
 }
 
 function RootRedirect() {
   const { user } = useAuth();
-  if (!user) return <Navigate to="/login" replace />;
-  if (user.roles.includes("BUYER")) return <Navigate to="/buyer" replace />;
-  if (user.roles.includes("DESIGNER")) return <Navigate to="/designer" replace />;
-  if (user.roles.includes("PRINTER_OWNER")) return <Navigate to="/printer" replace />;
-  return <Navigate to="/login" replace />;
+  if (!user) return <LandingPage />;
+  return <Navigate to={signInDestination(user)} replace />;
 }
 
-function MainLayout({ children }) {
-  const { user } = useAuth();
-  return (
-    <div className="relative min-h-screen bg-zinc-950">
-      <TopNav />
-      <div className={user ? "pt-14" : ""}>
-        {children}
-      </div>
-    </div>
-  );
+function NotFound() {
+  return <main className="site-width py-20 text-zinc-100">
+    <h1 className="text-3xl font-semibold">This page is unavailable</h1>
+    <Link to="/" className="button-primary mt-5 inline-flex">Return to PolyHub</Link>
+  </main>;
+}
+
+function secure(role, page) {
+  return <ProtectedRoute requireRole={role}>{page}</ProtectedRoute>;
 }
 
 export default function App() {
-  return (
-    <MainLayout>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-
-          <Route
-            path="/buyer"
-            element={
-              <ProtectedRoute requireRole="BUYER">
-                <BuyerDiscovery />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/buyer/search"
-            element={
-              <ProtectedRoute requireRole="BUYER">
-                <BuyerSearch />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/buyer/model/:modelId"
-            element={
-              <ProtectedRoute>
-                <BuyerModel />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/buyer/orders"
-            element={
-              <ProtectedRoute requireRole="BUYER">
-                <BuyerOrders />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/designer"
-            element={
-              <ProtectedRoute requireRole="DESIGNER">
-                <DesignerRepo />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/printer"
-            element={
-              <ProtectedRoute requireRole="PRINTER_OWNER">
-                <PrinterDashboard />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/discover"
-            element={
-              <ProtectedRoute>
-                <DiscoverDesigners />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/designers/:id"
-            element={
-              <ProtectedRoute>
-                <DesignerProfile />
-              </ProtectedRoute>
-            }
-          />
-
+  const { user } = useAuth();
+  return <PreviewProvider key={user?.id ?? "public"}><div className="min-h-screen">
+    <a className="skip-link" href="#main-content">Skip to content</a>
+    <TopNav />
+    <div id="main-content" tabIndex={-1}>
+      <Suspense fallback={<p role="status" className="site-width py-12 text-sm text-zinc-300">Loading PolyHub…</p>}>
+        <Routes>
           <Route path="/" element={<RootRedirect />} />
+          <Route path="/marketplace" element={<LandingPage />} />
+          <Route path="/models/:modelId" element={<ModelPage />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route path="/verify-email" element={<VerifyEmail />} />
+          <Route path="/forgot-password" element={<ResetPassword />} />
+          <Route path="/workspaces" element={secure(null, <WorkspaceSelection />)} />
+          <Route path="/buyer" element={secure("BUYER", <BuyerDiscovery />)} />
+          <Route path="/buyer/search" element={secure("BUYER", <BuyerSearch />)} />
+          <Route path="/buyer/model/:modelId" element={secure(null, <ModelPage mode="buyer" />)} />
+          <Route path="/buyer/checkout/:modelId" element={secure("BUYER", <Checkout />)} />
+          <Route path="/buyer/payment/:orderId" element={secure("BUYER", <Payment />)} />
+          <Route path="/buyer/orders" element={secure("BUYER", <BuyerOrders />)} />
+          <Route path="/designer" element={secure("DESIGNER", <DesignerRepo />)} />
+          <Route path="/designer/model/:modelId" element={secure("DESIGNER", <ModelPage mode="designer" />)} />
+          <Route path="/printer" element={secure("PRINTER_OWNER", <PrinterDashboard />)} />
+          <Route path="/discover" element={<DiscoverDesigners />} />
+          <Route path="/designers/:id" element={<DesignerProfile />} />
+          <Route path="/admin" element={secure("ADMIN", <AdminDashboard />)} />
+          <Route path="*" element={<NotFound />} />
         </Routes>
-    </MainLayout>
-  );
+      </Suspense>
+    </div>
+  </div></PreviewProvider>;
 }

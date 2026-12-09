@@ -1,22 +1,37 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { api, setTokens, clearTokens, getStoredUser, setStoredUser } from "../lib/api";
-
-const AuthContext = createContext(null);
+import { AuthContext } from "./useAuth";
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(getStoredUser());
+  const [user, setUser] = useState(() => {
+    // Discard obsolete demo sessions without affecting real accounts.
+    const storedUser = getStoredUser();
+    if (localStorage.getItem("polyhub_access_token") === "mock-token" ||
+        localStorage.getItem("polyhub_refresh_token") === "mock-refresh" ||
+        storedUser?.id === "demo-user-1") {
+      clearTokens();
+      localStorage.removeItem("polyhub_user");
+      return null;
+    }
+    return storedUser;
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+
+  function completeSession(data) {
+    if (data.requiresEmailVerification) return data;
+    setTokens(data);
+    setStoredUser(data.user);
+    setUser(data.user);
+    return data.user;
+  }
 
   async function login(email, password) {
     setLoading(true);
     setError(null);
     try {
       const data = await api.post("/auth/login", { email, password });
-      setTokens(data);
-      setStoredUser(data.user);
-      setUser(data.user);
-      return data.user;
+      return completeSession(data);
     } catch (err) {
       setError(err.message);
       throw err;
@@ -30,10 +45,7 @@ export function AuthProvider({ children }) {
     setError(null);
     try {
       const data = await api.post("/auth/register", { email, password, name, roles });
-      setTokens(data);
-      setStoredUser(data.user);
-      setUser(data.user);
-      return data.user;
+      return completeSession(data);
     } catch (err) {
       setError(err.message);
       throw err;
@@ -42,34 +54,22 @@ export function AuthProvider({ children }) {
     }
   }
 
-  function mockLogin(role = "BUYER") {
-    const mockUser = {
-      id: "demo-user-1",
-      email: `${role.toLowerCase()}@polyhub.dev`,
-      name: `Demo ${role.charAt(0) + role.slice(1).toLowerCase().replace('_', ' ')}`,
-      roles: [role],
-    };
-    setTokens({ accessToken: "mock-token", refreshToken: "mock-refresh" });
-    setStoredUser(mockUser);
-    setUser(mockUser);
-    return mockUser;
-  }
-
   function logout() {
     clearTokens();
     localStorage.removeItem("polyhub_user");
     setUser(null);
   }
 
+  async function activateRole(role) {
+    const account = await api.post("/auth/roles", { role });
+    if (getStoredUser()?.id !== account.id) return;
+    setStoredUser(account);
+    setUser(account);
+  }
+
   return (
-    <AuthContext.Provider value={{ user, loading, error, login, register, logout, mockLogin }}>
+    <AuthContext.Provider value={{ user, loading, error, login, register, completeSession, activateRole, logout }}>
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error("useAuth must be used within AuthProvider");
-  return ctx;
 }

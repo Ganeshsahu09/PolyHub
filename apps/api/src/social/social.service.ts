@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActivityType, LicenseGrantStatus, ModelStatus } from '@prisma/client';
+import { demoEnabled } from '../demo/demo-scope';
 
 @Injectable()
 export class SocialService {
@@ -39,7 +40,7 @@ export class SocialService {
   async listFollowers(designerId: string) {
     const follows = await this.prisma.follow.findMany({
       where: { followingId: designerId },
-      include: { follower: { select: { id: true, name: true, email: true } } },
+      select: { follower: { select: { id: true, name: true } } },
     });
     return follows.map((f) => f.follower);
   }
@@ -47,14 +48,16 @@ export class SocialService {
   async listFollowing(userId: string) {
     const follows = await this.prisma.follow.findMany({
       where: { followerId: userId },
-      include: { following: { select: { id: true, name: true, email: true } } },
+      select: { following: { select: { id: true, name: true } } },
     });
     return follows.map((f) => f.following);
   }
 
   async toggleStar(userId: string, modelId: string) {
     const model = await this.prisma.model3D.findUnique({ where: { id: modelId } });
-    if (!model) throw new NotFoundException('Model not found');
+    if (!model || (model.designerId !== userId && (model.status !== ModelStatus.LIVE || (model.demoKey && !demoEnabled())))) {
+      throw new NotFoundException('Model not found');
+    }
 
     const existing = await this.prisma.star.findUnique({
       where: { userId_modelId: { userId, modelId } },
@@ -74,7 +77,10 @@ export class SocialService {
 
   async listMyStars(userId: string) {
     const stars = await this.prisma.star.findMany({
-      where: { userId },
+      where: { userId, model: { OR: [
+        { designerId: userId },
+        { status: ModelStatus.LIVE, ...(demoEnabled() ? {} : { demoKey: null }) },
+      ] } },
       include: { model: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -83,7 +89,7 @@ export class SocialService {
 
   async getPublicProfile(designerId: string) {
     const designer = await this.prisma.designerProfile.findUnique({
-      where: { userId: designerId },
+      where: { userId: designerId, user: { suspendedAt: null, ...(demoEnabled() ? {} : { demoKey: null }) } },
       include: {
         user: { select: { id: true, name: true, createdAt: true } },
         models: { where: { status: ModelStatus.LIVE }, orderBy: { createdAt: 'desc' } },
@@ -104,7 +110,7 @@ export class SocialService {
 
   async requestLicense(requesterId: string, modelId: string, message?: string) {
     const model = await this.prisma.model3D.findUnique({ where: { id: modelId } });
-    if (!model) throw new NotFoundException('Model not found');
+    if (!model || model.status !== ModelStatus.LIVE || (model.demoKey && !demoEnabled())) throw new NotFoundException('Model not found');
     if (model.designerId === requesterId) {
       throw new BadRequestException('Cannot request a license for your own model');
     }
@@ -146,7 +152,7 @@ export class SocialService {
   async listIncomingLicenseRequests(designerId: string) {
     return this.prisma.licenseGrant.findMany({
       where: { model: { designerId } },
-      include: { model: true, requester: { select: { id: true, name: true, email: true } } },
+      include: { model: true, requester: { select: { id: true, name: true } } },
       orderBy: { createdAt: 'desc' },
     });
   }
@@ -168,7 +174,10 @@ export class SocialService {
     if (followingIds.length === 0) return [];
 
     return this.prisma.activity.findMany({
-      where: { actorId: { in: followingIds } },
+      where: { actorId: { in: followingIds }, OR: [
+        { modelId: null },
+        { model: { status: ModelStatus.LIVE, ...(demoEnabled() ? {} : { demoKey: null }) } },
+      ] },
       include: {
         actor: { select: { id: true, name: true } },
         model: { select: { id: true, title: true, thumbnailKey: true } },
@@ -182,6 +191,10 @@ export class SocialService {
   // so buyers/designers can find people to follow.
   async listDesigners() {
     const designers = await this.prisma.designerProfile.findMany({
+      where: {
+        user: { suspendedAt: null, ...(demoEnabled() ? {} : { demoKey: null }) },
+        models: { some: { status: ModelStatus.LIVE } },
+      },
       include: {
         user: { select: { id: true, name: true, createdAt: true } },
         models: { where: { status: ModelStatus.LIVE }, select: { id: true } },
@@ -197,6 +210,6 @@ export class SocialService {
       })),
     );
 
-    return withCounts.filter((d) => d.liveModelCount > 0);
+    return withCounts;
   }
 }

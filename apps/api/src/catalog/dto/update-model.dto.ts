@@ -1,32 +1,38 @@
-import { IsArray, IsEnum, IsNumber, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsArray, IsEnum, IsNumber, IsString, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { LicenseType } from '@prisma/client';
+
+const provided = (_: object, value: unknown) => value !== undefined;
 
 // All fields optional — a PATCH only needs to send what's changing.
 export class UpdateModelDto {
-  @IsOptional()
+  @ValidateIf(provided)
   @IsString()
   @MinLength(3)
+  @MaxLength(160)
   title?: string;
 
-  @IsOptional()
+  @ValidateIf(provided)
   @IsString()
   @MinLength(10)
+  @MaxLength(5000)
   description?: string;
 
-  @IsOptional()
+  @ValidateIf(provided)
   @IsArray()
   @IsString({ each: true })
   tags?: string[];
 
-  @IsOptional()
+  @ValidateIf(provided)
   @IsString()
   category?: string;
 
-  @IsOptional()
-  @IsNumber()
+  @ValidateIf(provided)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99_999_999.99)
   priceBase?: number;
 
-  @IsOptional()
+  @ValidateIf(provided)
   @IsEnum(LicenseType)
   licenseType?: LicenseType;
 }

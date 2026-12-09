@@ -25,6 +25,11 @@ model User {
   name         String
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+  suspendedAt  DateTime?
+  sessionVersion Int    @default(0)
+  demoKey      String?  @unique
+  emailVerifiedAt DateTime?
+  emailVerificationRequired Boolean @default(false)
 
   roles           UserRole[]
   designerProfile DesignerProfile?
@@ -38,8 +43,34 @@ model User {
   stars           Star[]
   licenseRequests LicenseGrant[]
   activities      Activity[]
+  manufacturingQuotes ManufacturingQuote[]
+  adminAuditLogs AdminAuditLog[]
+  verificationReviews PrinterVerificationRequest[] @relation("VerificationReviewer")
+  disputeDecisions OrderDisputeResolution[]
+  emailChallenges EmailChallenge[]
 
   @@map("users")
+}
+
+enum EmailChallengePurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+model EmailChallenge {
+  userId         String
+  purpose        EmailChallengePurpose
+  generation     String
+  digest         String   @db.Char(64)
+  sessionVersion Int
+  attempts       Int      @default(0)
+  expiresAt      DateTime
+  resendAfter    DateTime
+  consumedAt     DateTime?
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, purpose])
+  @@map("email_challenges")
 }
 
 model UserRole {
@@ -59,6 +90,7 @@ model DesignerProfile {
   payoutAccountId String? // Stripe Connect account id
   user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   models         Model3D[]
+  historicalOrders OrderDesignerAttribution[]
 
   @@map("designer_profiles")
 }
@@ -76,11 +108,20 @@ model PrinterProfile {
   // column + spatial index separately (see migrations/README).
   latitude           Float?
   longitude          Float?
+  serviceRadiusKm    Float?
+  acceptingOrders    Boolean  @default(true)
+  maxActiveJobs      Int?
   avgTurnaroundDays  Float?
   rating             Float?   @default(0)
   isVerified         Boolean  @default(false)
   user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   printJobs          PrintJob[]
+  declinedAssignments DeclinedPrintAssignment[]
+  manufacturingRates PrinterManufacturingRate[]
+  manufacturingMeasurements ManufacturingMeasurement[]
+  scaledManufacturingMeasurements ScaledManufacturingMeasurement[]
+  verificationRequests PrinterVerificationRequest[]
+  manufacturingQuotes ManufacturingQuote[]
 
   @@map("printer_profiles")
 }
@@ -111,6 +152,8 @@ model Model3D {
   category     String
   fileKey      String      // S3 object key for the source .glb/.stl/.obj
   thumbnailKey String?
+  demoKey      String?     @unique
+  provenance   Json?
   fileFormat   String
   volumeMm3    Float?
   surfaceAreaMm2 Float?
@@ -118,12 +161,17 @@ model Model3D {
   boundingBoxY Float?
   boundingBoxZ Float?
   priceBase    Decimal     @db.Decimal(10, 2)
+  designerRoyaltyPaise Int?
   licenseType  LicenseType @default(PERSONAL_USE)
   status       ModelStatus @default(DRAFT)
+  moderationPreviousStatus ModelStatus?
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 
   designer     DesignerProfile   @relation(fields: [designerId], references: [userId])
+  manufacturingMeasurements ManufacturingMeasurement[]
+  scaledManufacturingMeasurements ScaledManufacturingMeasurement[]
+  manufacturingQuotes ManufacturingQuote[]
   variants     ModelVariant[]
   orders       Order[]
   reviews      Review[]
@@ -164,13 +212,20 @@ enum OrderStatus {
   DELIVERED
   CANCELLED
   DISPUTED
+  PRINT_COMPLETED
+  QUALITY_PASSED
+  PACKAGED
 }
 
 model Order {
   id                    String      @id @default(uuid())
+  demoKey               String?     @unique
+  isDemo                Boolean     @default(false)
   buyerId               String
   modelId               String
   variantId             String?
+  quoteId               String?     @unique
+  fulfillmentQuoteId    String?     @unique
   status                OrderStatus @default(PENDING)
   quantity              Int         @default(1)
   estimatedPrintTimeMin Int?
@@ -179,17 +234,35 @@ model Order {
   shippingAddress       Json
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
+  deliveredAt           DateTime?
 
   buyer     User          @relation(fields: [buyerId], references: [id])
   model     Model3D       @relation(fields: [modelId], references: [id])
   variant   ModelVariant? @relation(fields: [variantId], references: [id])
+  quote     ManufacturingQuote? @relation("OriginalManufacturingQuote", fields: [quoteId], references: [id], onDelete: Restrict)
+  fulfillmentQuote ManufacturingQuote? @relation("AcceptedReplacementQuote", fields: [fulfillmentQuoteId], references: [id], onDelete: Restrict)
+  replacementQuotes ManufacturingQuote[] @relation("ReplacementOrder")
+  quoteRevisions OrderQuoteRevision[]
   payment   Payment?
   printJob  PrintJob?
+  declinedAssignments DeclinedPrintAssignment[]
   review    Review?
+  designerAttribution OrderDesignerAttribution?
+  disputeResolution OrderDisputeResolution?
 
   @@index([buyerId])
   @@index([status])
   @@map("orders")
+}
+
+model OrderDesignerAttribution {
+  orderId    String @id
+  designerId String
+  order      Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  designer   DesignerProfile @relation(fields: [designerId], references: [userId], onDelete: Restrict)
+
+  @@index([designerId])
+  @@map("order_designer_attributions")
 }
 
 enum PaymentStatus {
@@ -197,6 +270,7 @@ enum PaymentStatus {
   PAID
   REFUNDED
   FAILED
+  SIMULATED_PAID
 }
 
 model Payment {
@@ -223,12 +297,267 @@ model PrintJob {
   startedAt      DateTime?
   completedAt    DateTime?
   failureReason  String?
+  assignedAt     DateTime?
+  inspectedAt    DateTime?
+  qualityResult  QualityInspectionResult?
+  inspectionNotes String?
+  packagedAt     DateTime?
 
   order   Order          @relation(fields: [orderId], references: [id])
   printer PrinterProfile @relation(fields: [printerId], references: [userId])
   outcome PrintJobOutcome?
+  shipment Shipment?
 
+  @@index([printerId])
   @@map("print_jobs")
+}
+
+enum QualityInspectionResult {
+  PASSED
+  FAILED
+}
+
+model DeclinedPrintAssignment {
+  id         String   @id
+  orderId    String
+  printerId  String
+  assignedAt DateTime?
+  declinedAt DateTime @default(now())
+
+  order   Order          @relation(fields: [orderId], references: [id])
+  printer PrinterProfile @relation(fields: [printerId], references: [userId])
+
+  @@index([orderId, declinedAt])
+  @@index([printerId, declinedAt])
+  @@map("declined_print_assignments")
+}
+
+model Shipment {
+  printJobId     String   @id
+  courierName    String   @db.VarChar(100)
+  trackingNumber String   @db.VarChar(100)
+  dispatchedAt   DateTime
+
+  printJob PrintJob @relation(fields: [printJobId], references: [id])
+
+  @@map("shipments")
+}
+
+enum ManufacturingMeasurementSource {
+  SLICER
+  MEASURED
+  GEOMETRY_ESTIMATE
+}
+
+model PrinterManufacturingRate {
+  printerId              String
+  material               String
+  materialPaisePerKg     Int
+  electricityPaisePerKwh Int
+  powerWatts             Int
+  machinePaisePerHour    Int
+  labourPaisePerHour     Int
+  wasteBps               Int
+  deliveryPaise          Int
+  updatedAt              DateTime @updatedAt
+
+  printer PrinterProfile @relation(fields: [printerId], references: [userId], onDelete: Cascade)
+
+  @@id([printerId, material])
+  @@map("printer_manufacturing_rates")
+}
+
+model ManufacturingMeasurement {
+  printerId     String
+  modelId       String
+  material      String
+  infillPercent Int
+  layerMicrons  Int
+  partMg        Int
+  supportMg     Int
+  printSeconds  Int
+  labourSeconds Int
+  xMicrons      Int
+  yMicrons      Int
+  zMicrons      Int
+  source        ManufacturingMeasurementSource
+  reference     String   @db.VarChar(240)
+  updatedAt     DateTime @updatedAt
+
+  printer PrinterProfile @relation(fields: [printerId], references: [userId], onDelete: Cascade)
+  model   Model3D        @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@id([printerId, modelId, material, infillPercent, layerMicrons])
+  @@index([modelId])
+  @@map("manufacturing_measurements")
+}
+
+model ManufacturingQuotePolicy {
+  id            Int      @id @default(1)
+  commissionBps Int
+  updatedAt     DateTime @updatedAt
+
+  @@map("manufacturing_quote_policy")
+}
+
+model ScaledManufacturingMeasurement {
+  printerId     String
+  modelId       String
+  material      String
+  infillPercent Int
+  layerMicrons  Int
+  scalePercent  Int
+  partMg        Int
+  supportMg     Int
+  printSeconds  Int
+  labourSeconds Int
+  xMicrons      Int
+  yMicrons      Int
+  zMicrons      Int
+  source        ManufacturingMeasurementSource
+  reference     String @db.VarChar(240)
+  updatedAt     DateTime @updatedAt
+
+  printer PrinterProfile @relation(fields: [printerId], references: [userId], onDelete: Cascade)
+  model   Model3D        @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@id([printerId, modelId, material, infillPercent, layerMicrons, scalePercent])
+  @@index([modelId])
+  @@map("scaled_manufacturing_measurements")
+}
+
+model ManufacturingQuote {
+  id                  String   @id @default(uuid())
+  buyerId             String
+  modelId             String
+  printerId           String
+  material            String
+  quantity            Int
+  scalePercent        Int      @default(100)
+  infillPercent       Int
+  layerMicrons        Int
+  totalPaise          Int
+  designerPayoutPaise Int
+  printerPayoutPaise  Int
+  platformFeePaise    Int
+  snapshot            Json
+  fingerprint         String   @db.Char(64)
+  expiresAt           DateTime
+  createdAt           DateTime @default(now())
+  replacementOrderId  String?
+
+  buyer   User           @relation(fields: [buyerId], references: [id], onUpdate: Restrict)
+  model   Model3D        @relation(fields: [modelId], references: [id], onUpdate: Restrict)
+  printer PrinterProfile @relation(fields: [printerId], references: [userId], onUpdate: Restrict)
+  order   Order?         @relation("OriginalManufacturingQuote")
+  fulfillmentOrder Order? @relation("AcceptedReplacementQuote")
+  replacementOrder Order? @relation("ReplacementOrder", fields: [replacementOrderId], references: [id], onDelete: Restrict)
+  revision OrderQuoteRevision?
+
+  @@index([buyerId, createdAt])
+  @@index([modelId])
+  @@index([printerId])
+  @@index([replacementOrderId])
+  @@map("manufacturing_quotes")
+}
+
+model OrderQuoteRevision {
+  id                String   @id @default(uuid())
+  orderId           String
+  quoteId           String   @unique
+  revision          Int
+  previousTotalPaise Int
+  adjustmentPaise   Int
+  simulated         Boolean
+  acceptedAt        DateTime @default(now())
+
+  order Order              @relation(fields: [orderId], references: [id])
+  quote ManufacturingQuote @relation(fields: [quoteId], references: [id])
+
+  @@unique([orderId, revision])
+  @@map("order_quote_revisions")
+}
+
+enum PrinterVerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REVOKED
+}
+
+model PrinterVerificationRequest {
+  id              String                    @id @default(uuid())
+  printerId       String
+  status          PrinterVerificationStatus @default(PENDING)
+  profileSnapshot Json
+  note            String                    @db.VarChar(1000)
+  evidence        Bytes
+  evidenceMime    String                    @db.VarChar(40)
+  evidenceBytes   Int
+  createdAt       DateTime                  @default(now())
+  reviewedAt      DateTime?
+  reviewerId      String?
+  reviewReason    String?                   @db.VarChar(500)
+  revokedAt       DateTime?
+  revocationReason String?                  @db.VarChar(500)
+
+  printer  PrinterProfile @relation(fields: [printerId], references: [userId])
+  reviewer User?          @relation("VerificationReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@index([printerId, createdAt])
+  @@map("printer_verification_requests")
+}
+
+enum DisputeDecision {
+  REPRINT_RECOMMENDED
+  REFUND_RECOMMENDED
+  NO_ACTION
+}
+
+model OrderDisputeResolution {
+  orderId   String          @id
+  actorId   String
+  decision  DisputeDecision
+  reason    String          @db.VarChar(500)
+  createdAt DateTime        @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+  actor User  @relation(fields: [actorId], references: [id])
+
+  @@map("order_dispute_resolutions")
+}
+
+enum AdminAuditAction {
+  ADMIN_BOOTSTRAPPED
+  USER_SUSPENDED
+  USER_REACTIVATED
+  MODEL_FLAGGED
+  MODEL_UNFLAGGED
+  VERIFICATION_SUBMITTED
+  VERIFICATION_APPROVED
+  VERIFICATION_REJECTED
+  VERIFICATION_REVOKED
+  VERIFICATION_INVALIDATED
+  DISPUTE_DECIDED
+  COMMISSION_UPDATED
+}
+
+model AdminAuditLog {
+  id         String           @id @default(uuid())
+  actorId    String
+  action     AdminAuditAction
+  targetType String           @db.VarChar(35)
+  targetId   String
+  reason     String           @db.VarChar(500)
+  details    Json?
+  createdAt  DateTime         @default(now())
+
+  actor User @relation(fields: [actorId], references: [id])
+
+  @@index([createdAt])
+  @@index([targetType, targetId])
+  @@map("admin_audit_logs")
 }
 
 model Review {

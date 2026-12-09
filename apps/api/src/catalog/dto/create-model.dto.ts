@@ -1,13 +1,15 @@
-import { IsArray, IsEnum, IsIn, IsNumber, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsArray, IsEnum, IsIn, IsNumber, IsString, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { LicenseType } from '@prisma/client';
 
 export class CreateModelDto {
   @IsString()
   @MinLength(3)
+  @MaxLength(160)
   title!: string;
 
   @IsString()
   @MinLength(10)
+  @MaxLength(5000)
   description!: string;
 
   @IsArray()
@@ -17,10 +19,12 @@ export class CreateModelDto {
   @IsString()
   category!: string;
 
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99_999_999.99)
   priceBase!: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(LicenseType)
   licenseType?: LicenseType;
 
@@ -29,4 +33,10 @@ export class CreateModelDto {
 
   @IsString()
   originalFilename!: string;
+}
+
+export class CreateUploadedModelDto extends CreateModelDto {
+  @IsString()
+  @MaxLength(160)
+  key!: string;
 }

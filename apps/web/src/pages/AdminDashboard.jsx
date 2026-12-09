@@ -1,232 +1,370 @@
-import React, { useState } from "react";
-import {
-  ShieldAlert,
-  Flag,
-  Users as UsersIcon,
-  AlertCircle,
-  Package,
-  CheckCircle2,
-} from "lucide-react";
+import { useState } from "react";
+import { ShieldCheck } from "lucide-react";
+import AdminOrderDetail from "../components/AdminOrderDetail";
+import PreviewButton from "../components/model-preview/PreviewButton";
 import { useAdminDashboard } from "../hooks/useAdminDashboard";
+import { api } from "../lib/api";
+import { formatINR, orderTotalINR } from "../lib/formatINR";
+import { adminDate, label } from "../lib/adminFormat";
+import { orderStatusLabel, orderStatusLabels } from "../lib/orderStatus";
 
-const TABS = [
-  { id: "models", label: "Models", icon: Package },
-  { id: "disputed", label: "Disputed Orders", icon: ShieldAlert },
-  { id: "users", label: "Users", icon: UsersIcon },
+const roles = ["BUYER", "DESIGNER", "PRINTER_OWNER", "ADMIN"];
+const paymentStatuses = ["REQUIRES_PAYMENT", "PAID", "SIMULATED_PAID", "FAILED", "REFUNDED"];
+const verificationStatuses = ["PENDING", "APPROVED", "REJECTED", "REVOKED"];
+const auditActions = [
+  "ADMIN_BOOTSTRAPPED", "USER_SUSPENDED", "USER_REACTIVATED", "MODEL_FLAGGED", "MODEL_UNFLAGGED",
+  "VERIFICATION_SUBMITTED", "VERIFICATION_APPROVED", "VERIFICATION_REJECTED", "VERIFICATION_REVOKED",
+  "VERIFICATION_INVALIDATED", "DISPUTE_DECIDED", "COMMISSION_UPDATED",
 ];
 
-const MODEL_STATUS_STYLES = {
-  DRAFT: "bg-zinc-800 text-zinc-400",
-  LIVE: "bg-teal-400/10 text-teal-300 ring-1 ring-inset ring-teal-400/30",
-  FLAGGED: "bg-red-400/10 text-red-300 ring-1 ring-inset ring-red-400/30",
-  ARCHIVED: "bg-zinc-800 text-zinc-500",
+const views = {
+  overview: { title: "Overview" },
+  users: { title: "Users", search: "Name or email", filters: [["role", "Role", roles], ["state", "Account status", ["ACTIVE", "SUSPENDED"]]] },
+  models: { title: "Models", search: "Title, category or designer", filters: [["status", "Listing status", ["LIVE", "DRAFT", "FLAGGED", "ARCHIVED"]]] },
+  verifications: { title: "Verification requests", search: "Printer owner name", filters: [["status", "Request status", verificationStatuses]] },
+  printers: { title: "Verified printers", search: "Printer model or owner" },
+  orders: {
+    title: "Orders", search: "Order ID, model or buyer",
+    filters: [["status", "Order stage", Object.keys(orderStatusLabels), orderStatusLabel], ["payment", "Payment status", paymentStatuses]],
+  },
+  disputes: {
+    title: "Disputes", endpoint: "orders/disputed", search: "Order ID, model or buyer",
+    filters: [["dispute", "Decision status", ["OPEN", "DECIDED"]], ["payment", "Payment status", paymentStatuses]],
+  },
+  policy: { title: "Commission" },
+  audit: { title: "Audit log", search: "Actor name or target ID", filters: [["action", "Action", auditActions]] },
 };
 
-function ModelsTab({ models, flagModel, unflagModel, flaggingId }) {
-  if (models.length === 0) {
-    return <p className="py-10 text-center text-sm text-zinc-500">No models published yet.</p>;
-  }
+const field = "rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus-visible:outline-teal-400";
+const button = "rounded-md border border-zinc-700 px-3 py-2 text-sm font-medium text-teal-200 hover:border-teal-400 disabled:opacity-50";
+const panel = "rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 sm:p-5";
+const errorStyle = "rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-200";
+const initials = { search: "", page: "1", pageSize: "15" };
 
-  return (
-    <div className="space-y-2">
-      {models.map((m) => (
-        <div
-          key={m.id}
-          className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <p className="truncate text-sm font-medium text-zinc-100">{m.title}</p>
-              <span
-                className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-medium ${
-                  MODEL_STATUS_STYLES[m.status] || "bg-zinc-800 text-zinc-400"
-                }`}
-              >
-                {m.status}
-              </span>
-            </div>
-            <p className="mt-1 text-xs text-zinc-500">
-              by {m.designer?.user?.name || "Unknown designer"} · {m.category} · $
-              {Number(m.priceBase).toFixed(2)}
-            </p>
-          </div>
-
-          <div className="shrink-0">
-            {m.status === "FLAGGED" ? (
-              <button
-                onClick={() => unflagModel(m.id)}
-                disabled={flaggingId === m.id}
-                className="flex items-center gap-1.5 rounded-md bg-teal-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-300 disabled:opacity-50"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {flaggingId === m.id ? "Unflagging..." : "Unflag"}
-              </button>
-            ) : (
-              <button
-                onClick={() => flagModel(m.id)}
-                disabled={flaggingId === m.id}
-                className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-3 py-1.5 text-xs text-zinc-400 hover:border-red-500/30 hover:text-red-400 disabled:opacity-50"
-              >
-                <Flag className="h-3.5 w-3.5" />
-                {flaggingId === m.id ? "Flagging..." : "Flag"}
-              </button>
-            )}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+function StatGroup({ title, rows }) {
+  return <section className={panel}>
+    <h2 className="mb-3 font-semibold text-zinc-100">{title}</h2>
+    <dl className="space-y-2 text-sm">
+      {rows.map(([name, value]) => <div key={name} className="flex justify-between gap-3">
+        <dt className="text-zinc-400">{name}</dt><dd className="text-right text-zinc-100">{value}</dd>
+      </div>)}
+    </dl>
+  </section>;
 }
 
-function DisputedOrdersTab({ orders }) {
-  if (orders.length === 0) {
-    return (
-      <p className="py-10 text-center text-sm text-zinc-500">No disputed orders right now.</p>
-    );
-  }
-
-  return (
-    <div className="space-y-2">
-      {orders.map((o) => (
-        <div key={o.id} className="rounded-lg border border-red-500/20 bg-red-500/[0.03] p-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-zinc-100">{o.model?.title || "Untitled model"}</p>
-            <span className="rounded-md bg-red-400/10 px-2 py-0.5 font-mono text-[10px] font-medium text-red-300 ring-1 ring-inset ring-red-400/30">
-              DISPUTED
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-zinc-500">
-            Buyer: {o.buyer?.name || o.buyer?.email || "Unknown"} · Qty {o.quantity}
-          </p>
-          {o.printJob?.failureReason && (
-            <p className="mt-2 rounded-md bg-zinc-950/50 px-2.5 py-1.5 font-mono text-[11px] text-red-300">
-              {o.printJob.failureReason}
-            </p>
-          )}
-          <p className="mt-2 font-mono text-[11px] text-zinc-600">
-            Updated {new Date(o.updatedAt).toLocaleString()}
-          </p>
-        </div>
-      ))}
-    </div>
-  );
+function Overview({ data }) {
+  const { realPayments: real, simulatedPayments: simulated } = data;
+  const minutes = (value) => value == null ? "Unavailable" : Number(value).toFixed(1) + " min";
+  return <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+    <StatGroup title="Accounts" rows={[
+      ["Total accounts", data.users], ["Buyers", data.roles.BUYER ?? 0], ["Designers", data.roles.DESIGNER ?? 0],
+      ["Printer owners", data.roles.PRINTER_OWNER ?? 0], ["Suspended accounts", data.suspended],
+    ]} />
+    <StatGroup title="Catalog" rows={["LIVE", "DRAFT", "FLAGGED", "ARCHIVED"].map((status) => [
+      status === "LIVE" ? "Published models" : label(status), data.models[status] ?? 0,
+    ])} />
+    <StatGroup title="Orders by stage" rows={[
+      ["Total orders", Object.values(data.orders).reduce((sum, count) => sum + count, 0)],
+      ...Object.entries(data.orders).map(([status, count]) => [orderStatusLabel(status), count]),
+    ]} />
+    <StatGroup title="Manufacturing performance" rows={[
+      ["Manufacturing jobs", data.jobs], ["Failed jobs", data.failed], ["Declined assignments", data.declined],
+      ["Measured jobs with paid orders", data.measuredJobs], ["Average actual run time", minutes(data.averageActualMinutes)],
+      ["Average predicted run time", minutes(data.averagePredictedMinutes)], ["Pending verifications", data.pendingVerification],
+      ["Undecided disputes", data.undecidedDisputes],
+    ]} />
+    <StatGroup title="Recorded real payments" rows={[
+      ["Paid transactions", real.count], ["Gross amount", formatINR(real.amount ?? 0)],
+      ["Designer allocations", formatINR(real.designerPayout ?? 0)], ["Printer allocations", formatINR(real.printerPayout ?? 0)],
+      ["Platform allocations", formatINR(real.platformFee ?? 0)],
+    ]} />
+    <StatGroup title="Simulated payments" rows={[
+      ["Simulated transactions", simulated.count], ["Simulated amount", formatINR(simulated.amount ?? 0)],
+    ]} />
+  </div>;
 }
 
-function UsersTab({ users }) {
-  return (
-    <div className="overflow-hidden rounded-lg border border-zinc-800">
-      <table className="w-full text-left text-sm">
-        <thead className="bg-zinc-900/60 text-xs text-zinc-500">
-          <tr>
-            <th className="px-4 py-2.5 font-medium">Name</th>
-            <th className="px-4 py-2.5 font-medium">Email</th>
-            <th className="px-4 py-2.5 font-medium">Roles</th>
-            <th className="px-4 py-2.5 font-medium">Joined</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-zinc-800">
-          {users.map((u) => (
-            <tr key={u.id} className="text-zinc-300">
-              <td className="px-4 py-2.5">{u.name}</td>
-              <td className="px-4 py-2.5 font-mono text-xs text-zinc-500">{u.email}</td>
-              <td className="px-4 py-2.5">
-                <div className="flex flex-wrap gap-1">
-                  {u.roles.map((r) => (
-                    <span
-                      key={r.id}
-                      className="rounded-md bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
-                    >
-                      {r.role}
-                    </span>
-                  ))}
-                </div>
-              </td>
-              <td className="px-4 py-2.5 font-mono text-[11px] text-zinc-600">
-                {new Date(u.createdAt).toLocaleDateString()}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+function PrinterSpecifications({ scope, radius, capacity }) {
+  const hasSize = [scope.buildVolumeXMm, scope.buildVolumeYMm, scope.buildVolumeZMm].every((axis) => axis != null);
+  return <dl className="mt-2 grid gap-1 text-sm text-zinc-400 sm:grid-cols-2">
+    <div><dt className="inline text-zinc-300">Equipment</dt> <dd className="inline">{scope.printerModel || "Unspecified"}</dd></div>
+    <div><dt className="inline text-zinc-300">Build volume</dt> <dd className="inline">{hasSize ? [scope.buildVolumeXMm, scope.buildVolumeYMm, scope.buildVolumeZMm].join(" × ") + " mm" : "Unspecified"}</dd></div>
+    <div><dt className="inline text-zinc-300">Materials</dt> <dd className="inline">{scope.materials.join(", ") || "Unspecified"}</dd></div>
+    <div><dt className="inline text-zinc-300">Service point</dt> <dd className="inline">{scope.latitude == null || scope.longitude == null ? "Unspecified" : scope.latitude + ", " + scope.longitude}</dd></div>
+    <div><dt className="inline text-zinc-300">Service radius</dt> <dd className="inline">{radius != null ? radius + " km" : "Unspecified"}</dd></div>
+    <div><dt className="inline text-zinc-300">Job capacity</dt> <dd className="inline">{capacity ?? "Unspecified"}</dd></div>
+  </dl>;
+}
+
+function Record({ title, status, actions, children }) {
+  return <article className={panel}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h3 className="break-words font-semibold text-zinc-100">{title}</h3>
+        {status && <p className="mt-1 text-sm text-teal-300">{status}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>
-  );
+    <div className="mt-2 break-words text-sm text-zinc-400">{children}</div>
+  </article>;
+}
+
+function Confirmation({ action, onCancel, onComplete }) {
+  const [reason, setReason] = useState("");
+  const [decision, setDecision] = useState("NO_ACTION");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault();
+    if (busy || !reason.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await action.submit(reason.trim(), decision);
+      onComplete(action.success);
+    } catch (failure) {
+      setError(failure.message);
+      setBusy(false);
+    }
+  }
+  return <dialog ref={(element) => { if (element && !element.open) element.showModal(); }}
+    onCancel={(event) => { event.preventDefault(); if (!busy) onCancel(); }}
+    className="m-auto w-[min(90vw,32rem)] rounded-xl border border-zinc-700 bg-zinc-950 p-5 text-zinc-100 backdrop:bg-black/75">
+    <form onSubmit={submit} className="space-y-4">
+      <h2 className="text-lg font-semibold">{action.title}</h2>
+      {action.detail && <p className="text-sm text-zinc-400">{action.detail}</p>}
+      {action.dispute && <label className="block text-sm">Decision
+        <select className={"mt-1 w-full " + field} value={decision} onChange={(event) => setDecision(event.target.value)}>
+          <option value="NO_ACTION">No action</option>
+          <option value="REPRINT_RECOMMENDED">Recommend a reprint</option>
+          <option value="REFUND_RECOMMENDED">Recommend a refund</option>
+        </select>
+      </label>}
+      <label className="block text-sm">Reason
+        <textarea className={"mt-1 w-full " + field} value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={500} rows={3} />
+      </label>
+      {error && <p role="alert" className={errorStyle}>{error}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className={button} disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className={button} disabled={busy || !reason.trim()}>{busy ? "Saving…" : "Confirm"}</button>
+      </div>
+    </form>
+  </dialog>;
+}
+
+function Commission({ policy, onAction }) {
+  const [percent, setPercent] = useState(policy ? String(policy.commissionBps / 100) : "");
+  const valid = /^\d{1,3}(?:\.\d{1,2})?$/.test(percent) && Number(percent) <= 100;
+  return <form className={panel + " max-w-lg space-y-3"} onSubmit={(event) => {
+    event.preventDefault();
+    if (!valid) return;
+    const [whole, decimal = ""] = percent.split(".");
+    const commissionBps = Number(whole) * 100 + Number(decimal.padEnd(2, "0"));
+    onAction({
+      title: "Set platform commission to " + percent + "%",
+      detail: "This rate applies to new quotations. Previously accepted prices and allocations are preserved.",
+      submit: (reason) => api.put("/manufacturing/policy", { commissionBps, reason }),
+      success: "Commission updated.",
+    });
+  }}>
+    <h2 className="font-semibold">Platform commission</h2>
+    <p className="text-sm text-zinc-400">Current rate {policy ? policy.commissionBps / 100 + "%" : "Unconfigured"}</p>
+    <label className="block text-sm">Commission percentage
+      <input className={"ml-2 max-w-36 " + field} inputMode="decimal" required value={percent} onChange={(event) => setPercent(event.target.value)} />
+    </label>
+    <button className={button} disabled={!valid}>Review change</button>
+  </form>;
+}
+
+function Records({ tab, items, onAction, onOrder, onError }) {
+  const [downloading, setDownloading] = useState(null);
+  async function download(item) {
+    setDownloading(item.id);
+    onError("");
+    try {
+      const blob = await api.download("/admin/verifications/" + item.id + "/evidence");
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "printer-evidence." + ({ "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg" }[item.evidenceMime]);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (failure) {
+      onError(failure.message);
+    } finally {
+      setDownloading(null);
+    }
+  }
+  return <div className="space-y-3">{items.map((item) => {
+    if (tab === "users") {
+      const accountRoles = item.roles.map((entry) => entry.role);
+      const action = item.suspendedAt ? "reactivate" : "suspend";
+      return <Record key={item.id} title={item.name} status={item.suspendedAt ? "Suspended" : "Active"} actions={!accountRoles.includes("ADMIN") &&
+        <button className={button} onClick={() => onAction({
+          title: label(action) + " " + item.name + "?",
+          detail: action === "suspend" ? "Existing sessions will lose access to protected operations." : "The account can sign in again.",
+          submit: (reason) => api.patch("/admin/users/" + item.id + "/state", { action, reason }),
+          success: "Account " + (action === "suspend" ? "suspended." : "reactivated."),
+        })}>{label(action)}</button>}>
+        <p>{item.email} · {accountRoles.map(label).join(", ")}{item.demoKey && " · Demonstration"}</p><p>Joined {adminDate(item.createdAt)}</p>
+      </Record>;
+    }
+    if (tab === "models") {
+      const action = item.status === "FLAGGED" ? "unflag" : "flag";
+      return <Record key={item.id} title={item.title} status={label(item.status)} actions={item.status !== "ARCHIVED" && <>
+        {item.status === "LIVE" && <PreviewButton model={item} path={"/models/" + item.id} className={button} />}
+        <button className={button} onClick={() => onAction({
+          title: label(action) + " " + item.title + "?",
+          detail: action === "flag" ? "The model will be hidden from the marketplace. Existing orders are preserved." : "The model returns to its stored listing status.",
+          submit: (reason) => api.patch("/admin/models/" + item.id + "/flag", { action, reason }),
+          success: "Listing moderation updated.",
+        })}>{label(action)}</button></>}>
+        {item.designer?.user.name} · {item.category} · {item._count.orders} order(s)
+      </Record>;
+    }
+    if (tab === "orders" || tab === "disputes") {
+      return <Record key={item.id} title={item.model?.title} status={orderStatusLabel(item.status)}
+        actions={<button className={button} onClick={() => onOrder(item.id)}>View order</button>}>
+        <p>{item.buyer?.name} · {item.quantity} unit(s) · {label(item.payment?.status)} · {formatINR(orderTotalINR(item))}</p>
+        {item.isDemo && <p className="text-amber-300">Demonstration order</p>}
+        {item.printJob?.failureReason && <p className="text-rose-300">{item.printJob.failureReason}</p>}
+        {tab === "disputes" && <p>{item.disputeResolution ? label(item.disputeResolution.decision) : "Awaiting decision"}</p>}
+        <p className="mt-1 break-all font-mono text-xs">{item.id}</p>
+      </Record>;
+    }
+    if (tab === "verifications") {
+      return <Record key={item.id} title={item.printer.user.name} status={label(item.status)} actions={<>
+        <button className={button} disabled={downloading !== null} onClick={() => download(item)}>{downloading === item.id ? "Downloading…" : "Download evidence"}</button>
+        {item.status === "PENDING" && ["approve", "reject"].map((action) => (
+          <button key={action} className={button} onClick={() => onAction({
+            title: label(action) + " verification for " + item.printer.user.name + "?",
+            submit: (reason) => api.post("/admin/verifications/" + item.id + "/review", { action, reason }),
+            success: action === "approve" ? "Printer approved." : "Request rejected.",
+          })}>{label(action)}</button>
+        ))}
+      </>}>
+        <PrinterSpecifications scope={item.profileSnapshot.scope} radius={item.profileSnapshot.serviceRadiusKm} capacity={item.profileSnapshot.maxActiveJobs} />
+        <p className="mt-2">Submitted {adminDate(item.createdAt)} · {(item.evidenceBytes / 1024).toFixed(1)} KB evidence</p>
+        <p className="whitespace-pre-wrap">{item.note}</p>
+        {item.printer.user.suspendedAt && <p className="text-amber-300">Owner account suspended</p>}
+        {item.reviewReason && <p className="mt-2 whitespace-pre-wrap">{item.reviewer?.name} · {adminDate(item.reviewedAt)} · {item.reviewReason}</p>}
+        {item.revocationReason && <p className="mt-1 whitespace-pre-wrap">Revoked {adminDate(item.revokedAt)} · {item.revocationReason}</p>}
+      </Record>;
+    }
+    if (tab === "printers") {
+      return <Record key={item.id} title={item.owner.name} status={item.owner.suspendedAt ? "Verified · Owner suspended" : "Verified"}
+        actions={<button className={button} onClick={() => onAction({
+          title: "Revoke verification for " + item.owner.name + "?",
+          detail: "Revocation blocks new matches and assignments. Existing jobs stay with the assigned owner.",
+          submit: (reason) => api.post("/admin/printers/" + item.id + "/revoke", { reason }),
+          success: "Printer verification revoked.",
+        })}>Revoke verification</button>}>
+        <PrinterSpecifications scope={item.scope} radius={item.serviceRadiusKm} capacity={item.maxActiveJobs} />
+      </Record>;
+    }
+    return <Record key={item.id} title={label(item.action)} status={adminDate(item.createdAt)}>
+      <p>{item.actor.name} · {item.targetType} · <span className="break-all font-mono text-xs">{item.targetId}</span></p>
+      <p className="whitespace-pre-wrap">{item.reason}</p>
+      {item.action === "COMMISSION_UPDATED" && item.details && <p>
+        {item.details.before == null ? "Unconfigured" : item.details.before / 100 + "%"} → {item.details.after / 100}%
+      </p>}
+    </Record>;
+  })}</div>;
+}
+
+function Dashboard() {
+  const [tab, setTab] = useState("overview");
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState(initials);
+  const [orderId, setOrderId] = useState(null);
+  const [action, setAction] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const view = views[tab];
+  const endpoint = tab === "overview" ? "/admin/analytics" : tab === "policy" ? "/manufacturing/policy" : "/admin/" + (view.endpoint ?? tab);
+  const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value));
+  const list = useAdminDashboard(orderId ? null : endpoint, view.search ? params.toString() : "", revision);
+  const detail = useAdminDashboard(orderId ? "/admin/orders/" + orderId : null, "", revision);
+
+  function refresh() { setRevision((previous) => previous + 1); }
+  function switchTab(next) {
+    setTab(next);
+    setSearch("");
+    setQuery(initials);
+    setOrderId(null);
+    setNotice("");
+    setActionError("");
+  }
+
+  const result = orderId ? detail : list;
+  const lastPage = list.data?.pageSize ? Math.max(1, Math.ceil(list.data.total / list.data.pageSize)) : 1;
+  return <main className="mx-auto min-h-screen max-w-7xl space-y-5 px-4 py-8 text-zinc-100 sm:px-6">
+    <header className="flex items-center gap-3">
+      <ShieldCheck className="text-teal-400" aria-hidden="true" />
+      <h1 className="text-2xl font-semibold">Admin dashboard</h1>
+    </header>
+    <nav aria-label="Admin sections" className="flex max-w-full gap-2 overflow-x-auto py-1 sm:flex-wrap">
+      {Object.entries(views).map(([key, entry]) => <button key={key} type="button"
+        aria-pressed={key === tab} onClick={() => switchTab(key)}
+        className={button + " shrink-0" + (key === tab ? " border-teal-400 bg-teal-400/10" : "")}>{entry.title}</button>)}
+    </nav>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      {orderId ? <button className={button} onClick={() => { setOrderId(null); setNotice(""); }}>Back to {view.title.toLowerCase()}</button>
+        : <h2 className="text-lg font-semibold">{view.title}</h2>}
+      <button className={button} onClick={refresh}>Refresh</button>
+    </div>
+    {!orderId && view.search && <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+      event.preventDefault();
+      setQuery({ ...query, search: search.trim(), page: "1" });
+    }}>
+      <label className="grid gap-1 text-sm">Search
+        <input className={field} placeholder={view.search} maxLength={120} value={search} onChange={(event) => setSearch(event.target.value)} />
+      </label>
+      {(view.filters ?? []).map(([key, heading, choices, format = label]) => (
+        <label key={key} className="grid gap-1 text-sm">{heading}
+          <select className={field} value={query[key] ?? ""} onChange={(event) => setQuery({ ...query, [key]: event.target.value, page: "1" })}>
+            <option value="">All</option>
+            {choices.map((choice) => <option key={choice} value={choice}>{format(choice)}</option>)}
+          </select>
+        </label>
+      ))}
+      <button className={button}>Apply search</button>
+      {(query.search || (view.filters ?? []).some(([key]) => query[key])) &&
+        <button type="button" className={button} onClick={() => { setSearch(""); setQuery(initials); }}>Clear filters</button>}
+    </form>}
+    {notice && <p role="status" className="text-sm text-teal-300">{notice}</p>}
+    {(result.error || actionError) && <p role="alert" className={errorStyle}>{result.error || actionError}</p>}
+    {result.loading && <p role="status" className="text-sm text-zinc-400">Loading {orderId ? "order" : view.title.toLowerCase()}…</p>}
+    {!result.loading && !result.error && (orderId ? detail.data && <AdminOrderDetail order={detail.data} onDecision={() => setAction({
+      title: "Document dispute decision",
+      detail: "The decision is recorded for review. No refund, settlement or replacement job is initiated.",
+      dispute: true,
+      submit: (reason, decision) => api.post("/admin/orders/" + orderId + "/dispute-decision", { decision, reason }),
+      success: "Dispute decision recorded.",
+    })} /> : tab === "overview" ? list.data && <Overview data={list.data} />
+      : tab === "policy" ? <Commission key={revision} policy={list.data} onAction={setAction} />
+        : list.data && <>
+          {list.data.items.length ? <Records tab={tab} items={list.data.items} onAction={setAction}
+            onOrder={setOrderId} onError={setActionError} /> : <p className="py-8 text-sm text-zinc-400">No records match the current filters.</p>}
+          <div className="flex flex-wrap items-center gap-3 text-sm text-zinc-400">
+            <span>{list.data.total} records · Page {list.data.page} of {lastPage}</span>
+            <button className={button} disabled={list.data.page <= 1} onClick={() => setQuery({ ...query, page: String(list.data.page - 1) })}>Previous</button>
+            <button className={button} disabled={list.data.page >= lastPage} onClick={() => setQuery({ ...query, page: String(list.data.page + 1) })}>Next</button>
+          </div>
+        </>)}
+    {action && <Confirmation action={action} onCancel={() => setAction(null)} onComplete={(message) => {
+      setAction(null);
+      setNotice(message);
+      setActionError("");
+      refresh();
+    }} />}
+  </main>;
 }
 
 export default function AdminDashboard() {
-  const { models, disputedOrders, users, loading, error, actionError, flaggingId, flagModel, unflagModel } =
-    useAdminDashboard();
-  const [tab, setTab] = useState("models");
-
-  if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950">
-        <p className="text-sm text-zinc-500">Loading admin dashboard...</p>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-2 bg-zinc-950 text-center">
-        <AlertCircle className="h-6 w-6 text-red-400" />
-        <p className="text-sm text-zinc-300">Couldn't load the admin dashboard</p>
-        <p className="text-xs text-zinc-600">{error}</p>
-      </div>
-    );
-  }
-
-  const counts = { models: models.length, disputed: disputedOrders.length, users: users.length };
-
-  return (
-    <div className="min-h-screen bg-zinc-950 px-4 py-10 font-sans text-zinc-100 antialiased sm:px-6 lg:px-10">
-      <div className="mx-auto max-w-4xl">
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-50">Admin</h1>
-        <p className="mt-1 mb-6 text-sm text-zinc-500">
-          Moderate models, review disputes, and see who's on PolyHub.
-        </p>
-
-        {actionError && (
-          <div className="mb-4 flex items-center gap-2.5 rounded-lg border border-red-500/20 bg-red-500/[0.05] px-4 py-3 text-xs text-red-300">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            {actionError}
-          </div>
-        )}
-
-        <div className="mb-5 flex gap-2 border-b border-zinc-800">
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={`flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-teal-400 text-teal-300"
-                    : "border-transparent text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {t.label}
-                <span className="rounded-md bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                  {counts[t.id === "disputed" ? "disputed" : t.id]}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {tab === "models" && (
-          <ModelsTab
-            models={models}
-            flagModel={flagModel}
-            unflagModel={unflagModel}
-            flaggingId={flaggingId}
-          />
-        )}
-        {tab === "disputed" && <DisputedOrdersTab orders={disputedOrders} />}
-        {tab === "users" && <UsersTab users={users} />}
-      </div>
-    </div>
-  );
+  const session = useAdminDashboard("/admin/session");
+  if (session.loading) return <p role="status" className="p-8 text-zinc-300">Checking Administrator access…</p>;
+  if (session.data?.role !== "ADMIN") return <p role="alert" className={"m-8 " + errorStyle}>Administrator access is required. {session.error}</p>;
+  return <Dashboard />;
 }

@@ -16,6 +16,8 @@ callers get a clear 422 rather than a silently wrong estimate.
 
 import os
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import lightgbm as lgb
 import numpy as np
@@ -54,8 +56,10 @@ def _try_load_models():
         print(f"[ml] No trained model found in '{MODEL_DIR}' — falling back to heuristic estimator.")
         return
 
-    _time_model = lgb.Booster(model_file=time_path)
-    _filament_model = lgb.Booster(model_file=filament_path)
+    # LightGBM stores byte offsets in the model text. Normalize Windows
+    # checkout line endings before loading so those offsets stay valid.
+    _time_model = lgb.Booster(model_str=Path(time_path).read_text(encoding="utf-8"))
+    _filament_model = lgb.Booster(model_str=Path(filament_path).read_text(encoding="utf-8"))
     with open(meta_path) as f:
         _metadata = json.load(f)
     print(f"[ml] Loaded trained model v{_metadata.get('version', '?')} "
@@ -164,20 +168,19 @@ def extract_geometry(req: GeometryRequest):
             "or geometry is extracted another way.",
         )
 
-    resp = requests.get(req.file_url, timeout=30)
+    try:
+        resp = requests.get(req.file_url, timeout=30)
+    except requests.RequestException:
+        raise HTTPException(502, "Couldn't download file for geometry extraction") from None
     if resp.status_code != 200:
         raise HTTPException(502, f"Couldn't download file for geometry extraction (status {resp.status_code})")
 
-    tmp_path = "/tmp/_geom_extract.stl"
-    with open(tmp_path, "wb") as f:
-        f.write(resp.content)
-
-    try:
-        features = extract_features(tmp_path)
-    except Exception as e:
-        raise HTTPException(422, f"Couldn't parse STL file: {e}")
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    with TemporaryDirectory(prefix="polyhub-geometry-") as directory:
+        tmp_path = Path(directory) / "model.stl"
+        tmp_path.write_bytes(resp.content)
+        try:
+            features = extract_features(str(tmp_path))
+        except Exception as e:
+            raise HTTPException(422, f"Couldn't parse STL file: {e}") from e
 
     return GeometryResponse(**features)

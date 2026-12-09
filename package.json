@@ -5,6 +5,12 @@
     "apps/web",
     "apps/api"
   ],
+  "overrides": {
+    "cross-spawn": "7.1.1",
+    "handlebars": "4.7.10",
+    "multer": "2.5.0",
+    "proxy-addr": "2.0.8"
+  },
   "scripts": {
     "dev:web": "npm run dev --workspace=apps/web",
     "dev:api": "npm run start:dev --workspace=apps/api",

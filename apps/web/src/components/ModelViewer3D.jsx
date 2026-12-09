@@ -1,117 +1,135 @@
-import React, { Suspense } from "react";
-import { Canvas, useLoader } from "@react-three/fiber";
-import { OrbitControls, Stage, useGLTF, Center, Html } from "@react-three/drei";
+import React, { Suspense, useLayoutEffect, useMemo, useRef } from "react";
+import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
+import { OrbitControls, Html } from "@react-three/drei";
+import { Box3, LoadingManager, Vector3 } from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+import { Minus, Plus, RotateCcw } from "lucide-react";
+import { adaptiveResolution, renderingDevice, sharpenTextures } from "../lib/renderQuality";
+import StatusPanel from "./StatusPanel";
 
-function LoadingIndicator() {
-  return (
-    <Html center>
-      <div className="flex items-center gap-2 rounded-md bg-zinc-900/90 px-3 py-2 text-xs text-teal-300 border border-zinc-800">
-        <div className="h-3 w-3 animate-spin rounded-full border-2 border-teal-400 border-t-transparent" />
-        Loading model...
-      </div>
-    </Html>
-  );
+class LocalModelLoader extends GLTFLoader {
+  constructor() {
+    super(new LoadingManager());
+  }
+
+  load(url, resolve, progress, reject) {
+    const origin = new URL(url, window.location.href).origin;
+    this.manager.setURLModifier(resource => {
+      const resolved = new URL(resource, url);
+      return ["blob:", "data:"].includes(resolved.protocol) || resolved.origin === origin
+        ? resource : "data:application/octet-stream,";
+    });
+    return super.load(url, resolve, progress, reject);
+  }
 }
 
-// --- One component per format. Each calls exactly one loader hook,
-// unconditionally, so React's hook-order rules are never violated. ---
-
-function GltfModel({ modelUrl }) {
-  const { scene } = useGLTF(modelUrl);
-  return <primitive object={scene} />;
+function layout(box) {
+  const center = box.getCenter(new Vector3()).multiplyScalar(-1);
+  const largest = Math.max(...box.getSize(new Vector3()).toArray());
+  if (!(Number.isFinite(largest) && largest > 0)) throw new Error("Model geometry is empty");
+  return { center, scale: 3 / largest };
 }
 
-function ObjModel({ modelUrl }) {
-  const obj = useLoader(OBJLoader, modelUrl);
-  return <primitive object={obj} />;
+function SceneModel({ source, format }) {
+  const file = useLoader(format === "obj" ? OBJLoader : LocalModelLoader, source);
+  const scene = format === "obj" ? file : file.scene;
+  const fit = useMemo(() => layout(new Box3().setFromObject(scene)), [scene]);
+  const gl = useThree(state => state.gl);
+  const invalidate = useThree(state => state.invalidate);
+  useLayoutEffect(() => {
+    const textures = new Set();
+    scene.traverse(object => {
+      for (const material of [object.material].flat().filter(Boolean)) {
+        for (const property of Object.values(material)) if (property?.isTexture) textures.add(property);
+      }
+    });
+    if (textures.size) { sharpenTextures(textures, gl, renderingDevice(gl.getContext())); invalidate(); }
+  }, [scene, gl, invalidate]);
+  return <group scale={fit.scale}><group position={fit.center}><primitive object={scene} /></group></group>;
 }
 
-function StlModel({ modelUrl }) {
-  // STLLoader returns raw BufferGeometry with no material/color info,
-  // so we supply a neutral material ourselves.
-  const geometry = useLoader(STLLoader, modelUrl);
-  return (
-    <mesh castShadow receiveShadow geometry={geometry}>
-      <meshStandardMaterial color="#9ca3af" roughness={0.45} metalness={0.25} />
+function StlModel({ source }) {
+  const geometry = useLoader(STLLoader, source);
+  const fit = useMemo(() => {
+    geometry.computeBoundingBox();
+    return layout(geometry.boundingBox);
+  }, [geometry]);
+  const vertexColors = geometry.hasAttribute("color");
+  return <group rotation={[-Math.PI / 2, 0, 0]} scale={fit.scale}>
+    <mesh geometry={geometry} position={fit.center}>
+      <meshStandardMaterial color={vertexColors ? "#ffffff" : "#8ad5cb"} vertexColors={vertexColors} roughness={0.5} metalness={0.15} />
     </mesh>
-  );
+  </group>;
 }
 
-function PlaceholderBox() {
-  return (
-    <mesh castShadow receiveShadow>
-      <boxGeometry args={[2, 4, 2]} />
-      <meshStandardMaterial color="#2dd4bf" wireframe roughness={0.2} metalness={0.8} />
-    </mesh>
-  );
+function DetailResolution() {
+  const gl = useThree(state => state.gl);
+  const size = useThree(state => state.size);
+  const setDpr = useThree(state => state.setDpr);
+  const resolution = useMemo(() => adaptiveResolution(renderingDevice(gl.getContext()), "large"), [gl]);
+
+  useLayoutEffect(() => {
+    if (!size.width || !size.height) return;
+    const resize = () => setDpr(resolution.scale(size.width, size.height));
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [resolution, setDpr, size.width, size.height]);
+
+  useFrame((state, delta) => {
+    if (!state.size.width || !state.size.height) return;
+    resolution.sample(delta * 1000, 0);
+    const ratio = resolution.scale(state.size.width, state.size.height);
+    if (Math.abs(state.viewport.dpr - ratio) >= .01) state.setDpr(ratio);
+  });
+  return null;
 }
 
-// Dispatches to the right loader component based on the model's actual
-// file format. This function itself calls NO hooks — it just decides
-// which child component (each with its own single hook) to render.
-function AssetModel({ modelUrl, fileFormat }) {
-  if (!modelUrl) return <PlaceholderBox />;
-
-  const format = (fileFormat || modelUrl.split("?")[0].split(".").pop() || "").toLowerCase();
-
-  if (format === "obj") return <ObjModel modelUrl={modelUrl} />;
-  if (format === "stl") return <StlModel modelUrl={modelUrl} />;
-  return <GltfModel modelUrl={modelUrl} />; // default: glb/gltf
-}
-
-// Catches loader errors (e.g. a genuinely corrupt file) so only the
-// viewer panel degrades, not the whole page.
-class ViewerErrorBoundary extends React.Component {
-  constructor(props) {
-    super(props);
-    this.state = { hasError: false };
-  }
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  componentDidCatch(error, info) {
-    console.error("ModelViewer3D failed to load asset:", error, info);
-  }
+class ViewerBoundary extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex h-full min-h-[300px] w-full items-center justify-center bg-zinc-950/40 rounded-xl">
-          <p className="max-w-xs text-center text-xs text-red-400">
-            This model's 3D file couldn't be loaded. It may be an unsupported or corrupted file.
-          </p>
-        </div>
-      );
-    }
-    return this.props.children;
+    return this.state.failed
+      ? <StatusPanel title="This file could not be rendered" detail="Check that the file is supported and try again." kind="error" action={this.props.retry} />
+      : this.props.children;
   }
 }
 
-export default function ModelViewer3D({ modelUrl = null, fileFormat = null }) {
-  return (
-    <ViewerErrorBoundary key={modelUrl}>
-      <div className="w-full h-full min-h-[300px] bg-zinc-950/40 relative rounded-xl overflow-hidden">
-        <Canvas shadows camera={{ position: [0, 0, 8], fov: 45 }} gl={{ preserveDrawingBuffer: true }}>
-          <ambientLight intensity={0.7} />
-          <directionalLight position={[10, 10, 5]} intensity={1.5} castShadow />
-          <pointLight position={[-10, -10, -10]} intensity={0.5} />
-
-          <Suspense fallback={<LoadingIndicator />}>
-            <Stage intensity={0.5} environment={null} adjustCamera={true}>
-              <Center>
-                <AssetModel modelUrl={modelUrl} fileFormat={fileFormat} />
-              </Center>
-            </Stage>
+const initialCamera = [4, 2.6, 5];
+export default function ModelViewer3D({ modelUrl, fileFormat, onRetry }) {
+  const controls = useRef(null);
+  const format = fileFormat?.toLowerCase();
+  function zoom(multiplier) {
+    const view = controls.current;
+    if (!view) return;
+    const offset = view.object.position.clone().sub(view.target);
+    const distance = Math.min(18, Math.max(2, offset.length() * multiplier));
+    view.object.position.copy(view.target).add(offset.setLength(distance));
+    view.update();
+  }
+  return <ViewerBoundary key={modelUrl} retry={onRetry}>
+    <div className="relative h-full min-h-64 overflow-hidden rounded-xl bg-zinc-950">
+      <div className="absolute inset-0 touch-none">
+        <Canvas camera={{ position: initialCamera, fov: 42 }} frameloop="demand" dpr={1} gl={{ antialias: true }}
+          fallback={<StatusPanel kind="error" title="3D rendering is unavailable on this device" />}>
+          <DetailResolution />
+          <ambientLight intensity={1.2} />
+          <directionalLight position={[5, 7, 5]} intensity={2.2} />
+          <directionalLight position={[-4, -1, -3]} intensity={1} />
+          <Suspense fallback={<Html center><p role="status" className="w-max rounded-lg bg-zinc-900 px-4 py-2 text-sm text-teal-200">Loading model…</p></Html>}>
+            {format === "stl" ? <StlModel source={modelUrl} /> : <SceneModel source={modelUrl} format={format} />}
           </Suspense>
-
-          <OrbitControls enableZoom enablePan minDistance={3} maxDistance={15} makeDefault />
+          <OrbitControls ref={controls} makeDefault minDistance={2} maxDistance={18} enablePan />
         </Canvas>
-
-        <div className="absolute bottom-3 right-3 pointer-events-none bg-zinc-900/80 border border-zinc-800 text-[10px] font-mono px-2 py-1 rounded text-zinc-400 backdrop-blur-sm shadow-md">
-          🖱️ Click & Drag to Rotate Design
-        </div>
       </div>
-    </ViewerErrorBoundary>
-  );
+      <div className="absolute left-2 top-2 flex gap-1" aria-label="3D view controls">
+        <button type="button" className="button-secondary" aria-label="Zoom in" onClick={() => zoom(.8)}><Plus size={16} /></button>
+        <button type="button" className="button-secondary" aria-label="Zoom out" onClick={() => zoom(1.25)}><Minus size={16} /></button>
+        <button type="button" className="button-secondary" aria-label="Reset 3D view" onClick={() => controls.current?.reset()}><RotateCcw size={16} /></button>
+      </div>
+      <p className="pointer-events-none absolute bottom-2 right-2 rounded bg-zinc-900/85 px-2 py-1 text-xs text-zinc-300">Drag to rotate · scroll or pinch to zoom</p>
+    </div>
+  </ViewerBoundary>;
 }

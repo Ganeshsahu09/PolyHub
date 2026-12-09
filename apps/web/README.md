@@ -1,16 +1,15 @@
-# React + Vite
+# PolyHub web app
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The React/Vite frontend runs at `http://localhost:5174` by default. Start it from the workspace root with `npm run dev:web`. `VITE_API_URL` is optional and defaults to `http://localhost:4000`. Vite exposes public build-time variables to the browser. Keep credentials in the API environment.
 
-Currently, two official plugins are available:
+## Public catalogue and previews
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- `src/pages/LandingPage.jsx` and `src/pages/LandingPage.css` implement the approved black-and-teal landing page. Both `/` for guests and `/marketplace` use this page. Design, Manufacture and Deliver import three local WebP assets. The [asset notes](src/assets/landing/SOURCES.md) record their provenance and reuse terms.
+- Explore Marketplace, How It Works, the role navigation and catalogue search link to real targets. The catalogue uses live API records. The design-price filter refers to the listing price. See checkout for the manufacturing quotation.
+- Product detail routes and catalogue-card previews lazily mount `ModelViewer3D`. STL, GLB and OBJ are supported preview formats. A published catalogue preview uses a signed RustFS URL, while an owner’s draft preview requires authorization. The landing hero has no 3D renderer. An existing Vite size warning applies to the lazily loaded 3D dependency.
 
-## React Compiler
+## Role routes and testing
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Buyer `/buyer`, Designer `/designer`, Printer Owner `/printer` and Admin `/admin` are authenticated workspaces. The API validates permission even when someone navigates directly to a route. Use the [project walkthrough](../../README.md#demo-walkthrough) to rehearse one order across all four roles. Check both the original receipt and effective order total when a replacement quote is accepted.
 
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+Run `npm run lint --workspace apps/web` and `npm run build --workspace apps/web` from the root. For browser regression checks, verify the landing at mobile and desktop widths, search/focus, navigation, a product preview and the role workspaces. If Vite reports a missing image import, check that your working copy contains all three files in `src/assets/landing` and that their names match the imports exactly.

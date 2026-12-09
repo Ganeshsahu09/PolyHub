@@ -1,8 +1,12 @@
+import { formatINR } from "../lib/formatINR";
 import React, { useCallback, useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { Users, FolderGit2, Check, Scale } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/useAuth";
 import { api } from "../lib/api";
+import { listingDescription, modelLicenseLabel } from "../lib/catalogPresentation";
+import PreviewSurface from "../components/model-preview/PreviewSurface";
+import PreviewButton from "../components/model-preview/PreviewButton";
 
 export default function DesignerProfile() {
   const { id } = useParams();
@@ -17,8 +21,8 @@ export default function DesignerProfile() {
     setError(null);
     try {
       const [profileData, followers] = await Promise.all([
-        api.get(`/designers/${id}/profile`),
-        api.get(`/designers/${id}/followers`),
+        api.getPublic(`/designers/${id}/profile`),
+        user ? api.getPublic(`/designers/${id}/followers`) : [],
       ]);
       setProfile(profileData);
       setIsFollowing(user ? followers.some((f) => f.id === user.id) : false);
@@ -125,20 +129,27 @@ export default function DesignerProfile() {
             {profile.models.map((model) => (
               <div
                 key={model.id}
-                className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 transition-colors hover:border-zinc-700"
+                className="product-preview-card rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 transition-colors hover:border-zinc-700"
               >
-                <p className="text-sm font-medium text-zinc-100">{model.title}</p>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">{model.description}</p>
+                <div className="flex items-start gap-3">
+                  <Link to={"/models/" + model.id} aria-label={"View " + model.title} className="product-repo-preview"><PreviewSurface model={model} /></Link>
+                  <div className="min-w-0 space-y-1">
+                    <Link to={"/models/" + model.id} className="text-sm font-medium text-teal-300 hover:underline">{model.title}</Link>
+                    <div><PreviewButton model={model} path={"/models/" + model.id} className="product-preview-link" /></div>
+                  </div>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">{listingDescription(model)}</p>
+                {model.provenance?.creator && <p className="mt-1.5 text-xs text-zinc-400">Original geometry by {model.provenance.creator}.</p>}
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <span className="rounded-md border border-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
                     {model.category}
                   </span>
                   <span className="flex items-center gap-1 rounded-md border border-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
                     <Scale className="h-2.5 w-2.5" />
-                    {model.licenseType}
+                    {modelLicenseLabel(model)}
                   </span>
                   <span className="ml-auto font-mono text-xs text-teal-300">
-                    ${Number(model.priceBase).toFixed(2)}
+                    {formatINR(model.priceBase)}
                   </span>
                 </div>
 

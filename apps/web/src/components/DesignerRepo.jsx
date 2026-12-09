@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Star,
@@ -9,7 +9,6 @@ import {
   Box,
   FileBox,
   FileText,
-  MapPin,
   Calendar,
   Users,
   LayoutGrid,
@@ -22,9 +21,16 @@ import {
   Trash2,
   AlertTriangle,
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/useAuth";
 import { useDesignerRepo } from "../hooks/useDesignerRepo";
 import { api } from "../lib/api";
+import { decimalToInteger } from "../lib/manufacturingUnits";
+import DesignerSalesPanel from "./DesignerSalesPanel";
+import DesignerActivityPanel from "./DesignerActivityPanel";
+import StatusPanel from "./StatusPanel";
+import { formatINR } from "../lib/formatINR";
+import PreviewSurface from "./model-preview/PreviewSurface";
+import PreviewButton from "./model-preview/PreviewButton";
 
 const LICENSE_TYPES = [
   { value: "PERSONAL_USE", label: "Personal Use" },
@@ -36,11 +42,13 @@ function modelToRepo(model, starredIds) {
   const filename = model.fileKey ? model.fileKey.split("/").pop() : "model.glb";
   return {
     id: model.id,
+    model,
     name: model.title,
     description: model.description,
     type: model.category,
     license: model.licenseType,
     price: model.priceBase,
+    designerRoyaltyPaise: model.designerRoyaltyPaise,
     tags: model.tags || [],
     starredByUser: starredIds.has(model.id),
     status: model.status,
@@ -76,10 +84,6 @@ function ProfilePanel({ user, followerCount }) {
 
       <div className="space-y-2 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
         <div className="flex items-center gap-2">
-          <MapPin className="h-3.5 w-3.5" />
-          Location not set
-        </div>
-        <div className="flex items-center gap-2">
           <Calendar className="h-3.5 w-3.5" />
           PolyHub designer
         </div>
@@ -88,8 +92,9 @@ function ProfilePanel({ user, followerCount }) {
   );
 }
 
-function RepoCard({ repo, onToggleStar, onEdit, onDelete, showOwnerActions = false, compact = false }) {
-  const navigate = useNavigate();
+function RepoCard({ repo, onToggleStar, onEdit, onDelete, onPublish, showOwnerActions = false, compact = false }) {
+  const path = (showOwnerActions || repo.status !== "LIVE" ? "/designer/model/" : "/models/") + repo.id;
+  const hasPreview = showOwnerActions || repo.status === "LIVE";
   return (
     <motion.div
       layout
@@ -97,19 +102,17 @@ function RepoCard({ repo, onToggleStar, onEdit, onDelete, showOwnerActions = fal
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
       transition={{ duration: 0.2 }}
-      onClick={() => navigate(`/buyer/model/${repo.id}`)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") navigate(`/buyer/model/${repo.id}`);
-      }}
-      className="cursor-pointer rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 transition-colors hover:border-zinc-700"
+      className="product-preview-card rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 transition-colors hover:border-zinc-700"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+        {hasPreview && <Link to={path} aria-label={"View " + repo.name} className="product-repo-preview">
+          <PreviewSurface model={repo.model} owner={showOwnerActions} />
+        </Link>}
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <FolderGit2 className="h-4 w-4 shrink-0 text-teal-400" />
-            <span className="truncate font-mono text-sm font-medium text-zinc-100">{repo.name}</span>
+            <Link to={path}
+              className="break-words text-sm font-medium text-zinc-100 hover:text-teal-300">{repo.name}</Link>
             {repo.status && repo.status !== "LIVE" && (
               <span className="rounded-md bg-amber-400/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
                 {repo.status}
@@ -117,6 +120,7 @@ function RepoCard({ repo, onToggleStar, onEdit, onDelete, showOwnerActions = fal
             )}
           </div>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">{repo.description}</p>
+          {hasPreview && <PreviewButton model={repo.model} owner={showOwnerActions} path={path} className="product-preview-link mt-1" />}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -177,18 +181,36 @@ function RepoCard({ repo, onToggleStar, onEdit, onDelete, showOwnerActions = fal
               #{tag}
             </span>
           ))}
+        {repo.price != null && <span className="font-mono text-xs font-semibold text-teal-300">{formatINR(repo.price)}</span>}
         <span className="ml-auto font-mono text-[10px] text-zinc-600">
           {repo.files.length} files · {repo.updated}
         </span>
       </div>
+      {showOwnerActions && repo.status === "DRAFT" && onPublish &&
+        <button type="button" className="button-secondary mt-3" onClick={() => onPublish(repo.id)}>Publish draft</button>}
     </motion.div>
   );
 }
 
-function OverviewTab({ repos, onToggleStar, onEdit, onDelete }) {
+function OverviewTab({ repos, followerCount, pendingRequests, onToggleStar, onEdit, onDelete }) {
   const recent = repos.slice(0, 4);
+  const stats = [
+    ["My models", repos.length],
+    ["Published", repos.filter(r => r.status === "LIVE").length],
+    ["Drafts", repos.filter(r => r.status === "DRAFT").length],
+    ["Followers", followerCount],
+    ["Pending license requests", pendingRequests],
+  ];
   return (
     <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} className="space-y-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {stats.map(([label, value]) => (
+          <div key={label} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+            <p className="text-xs text-zinc-400">{label}</p>
+            <p className="mt-2 text-2xl font-semibold text-teal-300">{value}</p>
+          </div>
+        ))}
+      </div>
       <div>
         <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-zinc-300">
           <Star className="h-3.5 w-3.5 text-teal-400" />
@@ -196,7 +218,7 @@ function OverviewTab({ repos, onToggleStar, onEdit, onDelete }) {
         </h3>
         {recent.length === 0 ? (
           <p className="text-sm text-zinc-500">
-            You haven't published any models yet — use "New Repository" to upload your first one.
+            Use Upload Model to add your first listing.
           </p>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -210,7 +232,7 @@ function OverviewTab({ repos, onToggleStar, onEdit, onDelete }) {
   );
 }
 
-function RepositoriesTab({ repos, onToggleStar, onEdit, onDelete }) {
+function RepositoriesTab({ repos, onToggleStar, onEdit, onDelete, onPublish }) {
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -240,7 +262,7 @@ function RepositoriesTab({ repos, onToggleStar, onEdit, onDelete }) {
         <AnimatePresence mode="popLayout">
           {filtered.length > 0 ? (
             filtered.map((repo) => (
-              <RepoCard key={repo.id} repo={repo} onToggleStar={onToggleStar} onEdit={onEdit} onDelete={onDelete} showOwnerActions />
+              <RepoCard key={repo.id} repo={repo} onToggleStar={onToggleStar} onEdit={onEdit} onDelete={onDelete} onPublish={onPublish} showOwnerActions />
             ))
           ) : (
             <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-zinc-800 px-5 py-10 text-center">
@@ -338,10 +360,10 @@ function NewRepositoryModal({ onClose, onCreate }) {
   };
 
   const canSubmit =
-    title.trim().length > 0 &&
+    title.trim().length >= 3 &&
     description.trim().length >= 10 &&
     category.trim().length > 0 &&
-    priceBase !== "" &&
+    priceBase !== "" && Number.isFinite(Number(priceBase)) && Number(priceBase) >= 0 &&
     file !== null &&
     !submitting;
 
@@ -351,7 +373,8 @@ function NewRepositoryModal({ onClose, onCreate }) {
     setSubmitting(true);
     setError(null);
     try {
-      await onCreate({ title: title.trim(), description: description.trim(), category: category.trim(), priceBase, licenseType, file });
+      await onCreate({ title: title.trim(), description: description.trim(), category: category.trim(), priceBase, licenseType, file,
+        publish: e.nativeEvent.submitter?.value !== "draft" });
     } catch (err) {
       setError(err.message);
       setSubmitting(false);
@@ -359,14 +382,15 @@ function NewRepositoryModal({ onClose, onCreate }) {
   };
 
   return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm" onClick={onClose}>
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-zinc-950/80 p-4 backdrop-blur-sm" onClick={submitting ? undefined : onClose}>
       <motion.div
         initial={{ opacity: 0, y: 16, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 16, scale: 0.97 }}
         transition={{ duration: 0.2 }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl shadow-black/60"
+        role="dialog" aria-modal="true" aria-label="Upload model"
+        className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl shadow-black/60"
       >
         <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
@@ -395,7 +419,7 @@ function NewRepositoryModal({ onClose, onCreate }) {
               <input value={category} onChange={(e) => setCategory(e.target.value)} type="text" placeholder="e.g. Accessories" className="w-full rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-500 outline-none transition-colors focus:border-teal-400/50" />
             </div>
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-zinc-400">Price (USD)</label>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-400">Price (INR)</label>
               <input value={priceBase} onChange={(e) => setPriceBase(e.target.value)} type="number" step="0.01" min="0" placeholder="4.99" className="w-full rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-500 outline-none transition-colors focus:border-teal-400/50" />
             </div>
           </div>
@@ -445,19 +469,20 @@ function NewRepositoryModal({ onClose, onCreate }) {
             )}
           </div>
 
-          {error && <p className="text-xs text-red-400">{error}</p>}
+          {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
 
-          <button type="submit" disabled={!canSubmit} className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${canSubmit ? "bg-teal-400 text-zinc-950 hover:bg-teal-300" : "cursor-not-allowed bg-zinc-800 text-zinc-600"}`}>
+          <button type="submit" value="publish" disabled={!canSubmit} className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${canSubmit ? "bg-teal-400 text-zinc-950 hover:bg-teal-300" : "cursor-not-allowed bg-zinc-800 text-zinc-600"}`}>
             <Plus className="h-4 w-4" />
             {submitting ? "Uploading..." : "Upload & Publish"}
           </button>
+          <button type="submit" value="draft" disabled={!canSubmit} className="button-secondary w-full">Save as draft</button>
         </form>
       </motion.div>
     </motion.div>
   );
 }
 
-function EditModelModal({ repo, onClose, onSave }) {
+function EditModelModal({ repo, onClose, onSave, onSaveRoyalty }) {
   const [title, setTitle] = useState(repo.name);
   const [description, setDescription] = useState(repo.description);
   const [category, setCategory] = useState(repo.type || "");
@@ -465,12 +490,33 @@ function EditModelModal({ repo, onClose, onSave }) {
   const [licenseType, setLicenseType] = useState(repo.license || LICENSE_TYPES[0].value);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const [royalty, setRoyalty] = useState(repo.designerRoyaltyPaise == null ? "" : String(repo.designerRoyaltyPaise / 100));
+  const [savingRoyalty, setSavingRoyalty] = useState(false);
+  const [royaltyMessage, setRoyaltyMessage] = useState(null);
+
+  async function saveRoyalty() {
+    const paise = decimalToInteger(royalty, 2);
+    if (paise == null) {
+      setRoyaltyMessage({ error: true, text: "Enter an INR amount with up to two decimal places." });
+      return;
+    }
+    setSavingRoyalty(true);
+    setRoyaltyMessage(null);
+    try {
+      await onSaveRoyalty(repo.id, paise);
+      setRoyaltyMessage({ error: false, text: "Royalty saved for future manufacturing quotes." });
+    } catch (err) {
+      setRoyaltyMessage({ error: true, text: err.message });
+    } finally {
+      setSavingRoyalty(false);
+    }
+  }
 
   const canSubmit =
     title.trim().length >= 3 &&
     description.trim().length >= 10 &&
     category.trim().length > 0 &&
-    priceBase !== "" &&
+    priceBase !== "" && Number.isFinite(Number(priceBase)) && Number(priceBase) >= 0 &&
     !submitting;
 
   const handleSubmit = async (e) => {
@@ -529,7 +575,7 @@ function EditModelModal({ repo, onClose, onSave }) {
               <input value={category} onChange={(e) => setCategory(e.target.value)} type="text" className="w-full rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-200 outline-none transition-colors focus:border-teal-400/50" />
             </div>
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-zinc-400">Price (USD)</label>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-400">Catalog price (₹)</label>
               <input value={priceBase} onChange={(e) => setPriceBase(e.target.value)} type="number" step="0.01" min="0" className="w-full rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-200 outline-none transition-colors focus:border-teal-400/50" />
             </div>
           </div>
@@ -547,6 +593,21 @@ function EditModelModal({ repo, onClose, onSave }) {
           </div>
 
           {error && <p className="text-xs text-red-400">{error}</p>}
+
+          <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
+            <label className="block text-xs text-zinc-300">Designer royalty per printed piece (₹)
+              <input className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm"
+                type="number" min="0" step="0.01" value={royalty}
+                onChange={event => { setRoyalty(event.target.value); setRoyaltyMessage(null); }} />
+            </label>
+            <p className="text-xs text-zinc-400">Set a royalty separately from your catalog price. Enter zero to waive it.</p>
+            <button type="button" onClick={saveRoyalty} disabled={savingRoyalty || submitting || royalty === ""}
+              className="rounded-md border border-teal-400/40 px-3 py-1.5 text-xs text-teal-300 disabled:opacity-50">
+              {savingRoyalty ? "Saving…" : "Save royalty"}
+            </button>
+            {royaltyMessage && <p role={royaltyMessage.error ? "alert" : "status"}
+              className={royaltyMessage.error ? "text-xs text-red-300" : "text-xs text-teal-300"}>{royaltyMessage.text}</p>}
+          </div>
 
           <button type="submit" disabled={!canSubmit} className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${canSubmit ? "bg-teal-400 text-zinc-950 hover:bg-teal-300" : "cursor-not-allowed bg-zinc-800 text-zinc-600"}`}>
             {submitting ? "Saving..." : "Save Changes"}
@@ -660,6 +721,8 @@ const TABS = [
   { id: "repositories", label: "My Models", icon: FolderGit2 },
   { id: "starred", label: "Starred", icon: Star },
   { id: "requests", label: "Requests", icon: Inbox },
+  { id: "sales", label: "Sales & Orders", icon: Box },
+  { id: "activity", label: "Activity", icon: Calendar },
 ];
 
 export default function DesignerRepo() {
@@ -672,8 +735,10 @@ export default function DesignerRepo() {
     loading,
     error,
     uploadModel,
+    publishModel,
     respondToLicenseRequest,
     updateModel,
+    saveRoyalty,
     deleteModel,
     refresh,
   } = useDesignerRepo(user);
@@ -682,24 +747,30 @@ export default function DesignerRepo() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRepo, setEditingRepo] = useState(null);
   const [deletingRepo, setDeletingRepo] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [actionError, setActionError] = useState("");
 
   const starredIds = useMemo(() => new Set(starredModels.map((m) => m.id)), [starredModels]);
   const repos = useMemo(() => models.map((m) => modelToRepo(m, starredIds)), [models, starredIds]);
   const starredRepos = useMemo(() => starredModels.map((m) => modelToRepo(m, starredIds)), [starredModels, starredIds]);
 
   const handleToggleStar = useCallback(async (modelId) => {
-    await api.post(`/models/${modelId}/star`);
-    await refresh();
+    setActionError("");
+    try { await api.post(`/models/${modelId}/star`); await refresh(); }
+    catch (failure) { setActionError(failure.message); }
   }, [refresh]);
 
-  const handleCreateRepo = useCallback(async ({ title, description, category, priceBase, licenseType, file }) => {
-    await uploadModel({ file, title, description, category, priceBase, licenseType, tags: [] });
+  const handleCreateRepo = useCallback(async ({ title, description, category, priceBase, licenseType, file, publish }) => {
+    await uploadModel({ file, title, description, category, priceBase, licenseType, tags: [], publish });
     setModalOpen(false);
     setActiveTab("repositories");
+    setNotice(publish ? "Model published." : "Model saved as a draft.");
   }, [uploadModel]);
 
   const handleRespondToRequest = useCallback(async (grantId, action) => {
-    await respondToLicenseRequest(grantId, action);
+    setActionError("");
+    try { await respondToLicenseRequest(grantId, action); setNotice("License request updated."); }
+    catch (failure) { setActionError(failure.message); }
   }, [respondToLicenseRequest]);
 
   const handleSaveEdit = useCallback(async (modelId, patch) => {
@@ -711,21 +782,23 @@ export default function DesignerRepo() {
     return deleteModel(modelId, password);
   }, [deleteModel]);
 
+  async function handlePublish(id) {
+    setActionError("");
+    try { await publishModel(id); setNotice("Model published."); }
+    catch (failure) { setActionError(failure.message); }
+  }
+
   if (!user) return null;
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950">
-        <p className="text-sm text-zinc-500">Loading your repository...</p>
-      </div>
+      <div className="site-width py-12"><StatusPanel kind="loading" title="Loading your Designer workspace…" /></div>
     );
   }
 
   if (error) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950">
-        <p className="text-sm text-red-400">Failed to load: {error}</p>
-      </div>
+      <div className="site-width py-12"><StatusPanel kind="error" title="Could not load the Designer workspace" detail={error} action={refresh} /></div>
     );
   }
 
@@ -749,7 +822,7 @@ export default function DesignerRepo() {
                     tab.id === "requests" ? incomingRequests.filter((r) => r.status === "PENDING").length :
                     null;
                   return (
-                    <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={`relative flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors ${isActive ? "text-teal-300" : "text-zinc-500 hover:text-zinc-300"}`}>
+                    <button key={tab.id} onClick={() => setActiveTab(tab.id)} aria-label={tab.label} aria-pressed={isActive} className={`relative flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors ${isActive ? "text-teal-300" : "text-zinc-500 hover:text-zinc-300"}`}>
                       <Icon className="h-3.5 w-3.5" />
                       {tab.label}
                       {count !== null && count > 0 && (
@@ -765,23 +838,27 @@ export default function DesignerRepo() {
 
               <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => setModalOpen(true)} className="flex shrink-0 items-center gap-1.5 rounded-md bg-teal-400 px-3.5 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-teal-300">
                 <Plus className="h-4 w-4" />
-                New Repository
+                Upload Model
               </motion.button>
             </div>
 
             <div className="border-b border-zinc-800" />
 
             <div className="mt-5">
+              {notice && <p role="status" className="mb-3 text-sm text-teal-300">{notice}</p>}
+              {actionError && <p role="alert" className="mb-3 text-sm text-rose-300">{actionError}</p>}
               <AnimatePresence mode="wait">
                 {activeTab === "overview" && (
-                  <OverviewTab key="overview" repos={repos} onToggleStar={handleToggleStar} onEdit={setEditingRepo} onDelete={setDeletingRepo} />
+                  <OverviewTab key="overview" repos={repos} followerCount={followers.length} pendingRequests={incomingRequests.filter(r => r.status === "PENDING").length} onToggleStar={handleToggleStar} onEdit={setEditingRepo} onDelete={setDeletingRepo} />
                 )}
                 {activeTab === "repositories" && (
-                  <RepositoriesTab key="repositories" repos={repos} onToggleStar={handleToggleStar} onEdit={setEditingRepo} onDelete={setDeletingRepo} />
+                  <RepositoriesTab key="repositories" repos={repos} onToggleStar={handleToggleStar} onEdit={setEditingRepo} onDelete={setDeletingRepo} onPublish={handlePublish} />
                 )}
                 {activeTab === "starred" && (
                   <StarredTab key="starred" starredRepos={starredRepos} onToggleStar={handleToggleStar} />
                 )}
+                {activeTab === "sales" && <DesignerSalesPanel key="sales" />}
+                {activeTab === "activity" && <DesignerActivityPanel key="activity" />}
                 {activeTab === "requests" && (
                   <RequestsTab key="requests" requests={incomingRequests} onRespond={handleRespondToRequest} />
                 )}
@@ -797,7 +874,7 @@ export default function DesignerRepo() {
 
       <AnimatePresence>
         {editingRepo && (
-          <EditModelModal repo={editingRepo} onClose={() => setEditingRepo(null)} onSave={handleSaveEdit} />
+          <EditModelModal repo={editingRepo} onClose={() => setEditingRepo(null)} onSave={handleSaveEdit} onSaveRoyalty={saveRoyalty} />
         )}
       </AnimatePresence>
 

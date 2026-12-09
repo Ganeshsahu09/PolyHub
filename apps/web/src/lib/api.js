@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:4000";
+const API_BASE = (import.meta.env.VITE_API_URL?.trim() || "http://localhost:4000").replace(/\/+$/, "");
 
 function getAccessToken() {
   return localStorage.getItem("polyhub_access_token");
@@ -19,8 +19,12 @@ export function clearTokens() {
 }
 
 export function getStoredUser() {
-  const raw = localStorage.getItem("polyhub_user");
-  return raw ? JSON.parse(raw) : null;
+  try {
+    const user = JSON.parse(localStorage.getItem("polyhub_user"));
+    return user?.id && Array.isArray(user.roles) ? user : null;
+  } catch {
+    return null;
+  }
 }
 
 export function setStoredUser(user) {
@@ -29,7 +33,7 @@ export function setStoredUser(user) {
 
 function decodeExpiry(token) {
   try {
-    const payload = JSON.parse(atob(token.split(".")[1]));
+    const payload = JSON.parse(atob(token.split(".")[1].replaceAll("-", "+").replaceAll("_", "/")));
     return payload.exp * 1000;
   } catch {
     return 0;
@@ -51,6 +55,7 @@ async function doRefresh() {
     });
     if (!res.ok) return false;
     const data = await res.json();
+    if (getRefreshToken() !== refreshToken) return false;
     setTokens(data);
     setStoredUser(data.user);
     return true;
@@ -74,24 +79,27 @@ async function ensureFreshToken() {
   await refreshPromise;
 }
 
-async function request(path, options = {}) {
-  if (path !== "/auth/login" && path !== "/auth/register" && path !== "/auth/refresh") {
+async function request(path, { authenticated = true, ...options } = {}, responseType = "json") {
+  if (authenticated && path !== "/auth/login" && path !== "/auth/register" && path !== "/auth/refresh") {
     await ensureFreshToken();
   }
 
-  const token = getAccessToken();
+  const token = authenticated ? getAccessToken() : null;
   const headers = {
-    "Content-Type": "application/json",
+    ...(authenticated && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...options.headers,
   };
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers, cache: "no-store" });
 
-  if (res.status === 401 && path !== "/auth/login" && path !== "/auth/register") {
-    clearTokens();
-    localStorage.removeItem("polyhub_user");
-    window.location.href = "/login";
+  if (res.status === 401 && authenticated && path !== "/auth/login" && path !== "/auth/register") {
+    // A request from a workspace we just left cannot invalidate a different session.
+    if (getAccessToken() === token && (token || getStoredUser())) {
+      clearTokens();
+      localStorage.removeItem("polyhub_user");
+      window.location.href = "/login";
+    }
     throw new Error("Session expired — please log in again");
   }
 
@@ -107,12 +115,29 @@ async function request(path, options = {}) {
   }
 
   if (res.status === 204) return null;
+  if (responseType === "blob") return res.blob();
   return res.json();
+}
+
+const publicRequests = new Map();
+function getPublic(path) {
+  if (!publicRequests.has(path)) {
+    const pending = request(path, { authenticated: false, credentials: "omit" })
+      .finally(() => publicRequests.delete(path));
+    publicRequests.set(path, pending);
+  }
+  return publicRequests.get(path);
 }
 
 export const api = {
   get: (path) => request(path),
+  getPublic,
+  download: (path) => request(path, {}, "blob"),
+  postForm: (path, body) => request(path, { method: "POST", body }),
   post: (path, body) => request(path, { method: "POST", body: JSON.stringify(body) }),
+  postPublic: (path, body) => request(path, { authenticated: false, credentials: "omit", method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  put: (path, body) => request(path, { method: "PUT", body: JSON.stringify(body) }),
   patch: (path, body) => request(path, { method: "PATCH", body: JSON.stringify(body) }),
   del: (path, body) => request(path, { method: "DELETE", ...(body ? { body: JSON.stringify(body) } : {}) }),
 };

@@ -10,7 +10,7 @@ export default function DiscoverDesigners() {
 
   useEffect(() => {
     api
-      .get("/designers")
+      .getPublic("/designers")
       .then(setDesigners)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));

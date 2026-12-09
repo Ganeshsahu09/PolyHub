@@ -5,6 +5,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { PrismaService } from '../prisma/prisma.service';
 import { MatchingService } from './matching.service';
+import { orderMatchingInclude, orderEligibility, requiredPrinterId } from './order-eligibility';
 
 @Controller('matching')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -22,7 +23,7 @@ export class MatchingController {
   async findForOrder(@Req() req: any, @Param('orderId') orderId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { model: true, variant: true },
+      include: orderMatchingInclude,
     });
     if (!order) throw new NotFoundException('Order not found');
 
@@ -33,15 +34,9 @@ export class MatchingController {
       throw new ForbiddenException('This order does not belong to you');
     }
 
-    const shippingAddress = order.shippingAddress as any;
-    const buyerLat = shippingAddress?.latitude;
-    const buyerLng = shippingAddress?.longitude;
-
     return this.matchingService.findCandidates({
-      material: order.variant?.material ?? 'PLA',
-      buyerLat,
-      buyerLng,
-      maxDistanceKm: 50,
+      ...orderEligibility(order),
+      quotedPrinterId: requiredPrinterId(order),
     });
   }
 }

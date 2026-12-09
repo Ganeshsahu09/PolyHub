@@ -4,7 +4,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { Role } from '@prisma/client';
 import { CatalogService } from './catalog.service';
-import { CreateModelDto } from './dto/create-model.dto';
+import { CreateUploadedModelDto } from './dto/create-model.dto';
 import { UpdateModelDto } from './dto/update-model.dto';
 import { DeleteModelDto } from './dto/delete-model.dto';
 import { RequestUploadUrlDto } from './dto/request-upload-url.dto';
@@ -20,7 +20,7 @@ export class CatalogController {
 
   @Get('models/:id')
   findOne(@Param('id') id: string) {
-    return this.catalogService.findOne(id);
+    return this.catalogService.findPublicModel(id);
   }
 
   @Get('models/:id/view-url')
@@ -28,19 +28,30 @@ export class CatalogController {
     return this.catalogService.getViewUrl(id);
   }
 
+  @Get('models/:id/thumbnail-url')
+  getThumbnail(@Param('id') id: string) {
+    return this.catalogService.getThumbnailUrl(id);
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.DESIGNER)
   @Post('upload-url')
-  getUploadUrl(@Body() dto: RequestUploadUrlDto) {
-    return this.catalogService.getUploadUrl(dto);
+  getUploadUrl(@Req() req: any, @Body() dto: RequestUploadUrlDto) {
+    return this.catalogService.getDesignerUploadUrl(req.user.userId, dto);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.DESIGNER)
   @Post('models')
-  createModel(@Req() req: any, @Body() body: CreateModelDto & { key: string }) {
-    const { key, ...dto } = body;
-    return this.catalogService.createModel(req.user.userId, key, dto);
+  createModel(@Req() req: any, @Body() dto: CreateUploadedModelDto) {
+    return this.catalogService.createUploadedModel(req.user.userId, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.DESIGNER)
+  @Get('my-sales')
+  listSales(@Req() req: any) {
+    return this.catalogService.listSales(req.user.userId);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -48,6 +59,20 @@ export class CatalogController {
   @Get('my-models')
   listMine(@Req() req: any) {
     return this.catalogService.listByDesigner(req.user.userId);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.DESIGNER)
+  @Get('my-models/:id')
+  findMine(@Param('id') id: string, @Req() req: any) {
+    return this.catalogService.getDesignerModel(id, req.user.userId);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.DESIGNER)
+  @Get('my-models/:id/view-url')
+  async getMyViewUrl(@Param('id') id: string, @Req() req: any) {
+    return this.catalogService.getDesignerViewUrl(id, req.user.userId);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

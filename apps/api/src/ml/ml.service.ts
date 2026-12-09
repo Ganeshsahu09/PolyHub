@@ -29,11 +29,12 @@ export class MlService {
     try {
       const res = await fetch(`${this.baseUrl}/extract-geometry`, {
         method: 'POST',
+        signal: AbortSignal.timeout(10_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ file_url: fileUrl, file_format: fileFormat }),
       });
       if (!res.ok) {
-        this.logger.warn(`Geometry extraction skipped (${res.status}): ${await res.text()}`);
+        this.logger.warn(`Geometry extraction skipped (HTTP ${res.status}).`);
         return null;
       }
       const data = await res.json();
@@ -44,8 +45,8 @@ export class MlService {
         boundingBoxY: data.bounding_box_y,
         boundingBoxZ: data.bounding_box_z,
       };
-    } catch (err: any) {
-      this.logger.warn(`Geometry extraction failed: ${err.message}`);
+    } catch {
+      this.logger.warn('Geometry extraction service did not return a usable response.');
       return null;
     }
   }
@@ -63,6 +64,7 @@ export class MlService {
     try {
       const res = await fetch(`${this.baseUrl}/estimate/print-job`, {
         method: 'POST',
+        signal: AbortSignal.timeout(10_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           volume_mm3: params.volumeMm3,
@@ -76,7 +78,7 @@ export class MlService {
         }),
       });
       if (!res.ok) {
-        this.logger.warn(`Print estimate skipped (${res.status}): ${await res.text()}`);
+        this.logger.warn(`Print estimate skipped (HTTP ${res.status}).`);
         return null;
       }
       const data = await res.json();
@@ -85,8 +87,8 @@ export class MlService {
         predictedMaterialCost: data.predicted_material_cost,
         modelVersion: data.model_version,
       };
-    } catch (err: any) {
-      this.logger.warn(`Print estimate failed: ${err.message}`);
+    } catch {
+      this.logger.warn('Print estimation service did not return a usable response.');
       return null;
     }
   }

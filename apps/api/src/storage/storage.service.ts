@@ -36,12 +36,13 @@ export class StorageService {
   // client-side suggestion: even someone calling the API directly
   // (bypassing your frontend's own checks) can't upload a different size
   // than what they declared when requesting the URL.
-  async getPresignedUploadUrl(key: string, contentType: string, contentLength?: number): Promise<string> {
+  async getPresignedUploadUrl(key: string, contentType: string, contentLength?: number, createOnly = false): Promise<string> {
     const command = new PutObjectCommand({
       Bucket: this.bucket,
       Key: key,
       ContentType: contentType,
       ...(contentLength ? { ContentLength: contentLength } : {}),
+      ...(createOnly ? { IfNoneMatch: '*' } : {}),
     });
     return getSignedUrl(this.client, command, { expiresIn: 300 }); // 5 min
   }
@@ -52,5 +53,12 @@ export class StorageService {
       Key: key,
     });
     return getSignedUrl(this.client, command, { expiresIn: 3600 }); // 1 hour
+  }
+
+  async getObjectHeader(key: string) {
+    const response = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key, Range: 'bytes=0-131071' }));
+    const bytes = Buffer.from(await response.Body!.transformToByteArray());
+    const total = Number(response.ContentRange?.split('/').at(-1) ?? response.ContentLength);
+    return { contentType: response.ContentType, total, bytes };
   }
 }

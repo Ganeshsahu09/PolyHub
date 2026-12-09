@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { lazy, Suspense, useState, useRef, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/useAuth";
+import { signInDestination } from "../lib/workspaces";
 import { motion, useMotionValue, useSpring, useReducedMotion } from "framer-motion";
 import {
   Eye,
@@ -15,7 +16,7 @@ import {
   Check,
   ShieldCheck,
 } from "lucide-react";
-import Interactive3DBackground from "../components/Interactive3DBackground";
+const Interactive3DBackground = lazy(() => import("../components/Interactive3DBackground"));
 
 /* ── Interactive mouse-tracking glow ── */
 function useMouseGlow(containerRef) {
@@ -66,6 +67,8 @@ export default function Register() {
   const containerRef = useRef(null);
 
   const [form, setForm] = useState({ name: "", email: "", password: "" });
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [validationError, setValidationError] = useState("");
   const [roles, setRoles] = useState(["BUYER"]);
   const [showPassword, setShowPassword] = useState(false);
   const [isFocused, setIsFocused] = useState(null);
@@ -107,12 +110,27 @@ export default function Register() {
 
   async function handleSubmit(e) {
     e.preventDefault();
+    setValidationError("");
+    if (form.name.trim().length < 2) {
+      setValidationError("Please enter a name of at least 2 characters.");
+      return;
+    }
+    if (form.password.length < 8) {
+      setValidationError("Password must contain at least 8 characters.");
+      return;
+    }
+    if (form.password !== confirmPassword) {
+      setValidationError("Passwords do not match.");
+      return;
+    }
     if (roles.length === 0) return;
     try {
-      const user = await register(form.email, form.password, form.name, roles);
-      if (user.roles.includes("DESIGNER")) navigate("/designer");
-      else if (user.roles.includes("PRINTER_OWNER")) navigate("/printer");
-      else navigate("/buyer");
+      const user = await register(form.email.trim(), form.password, form.name.trim(), roles);
+      if (user.requiresEmailVerification) {
+        navigate("/verify-email", { state: { enrollment: user } });
+        return;
+      }
+      navigate(signInDestination(user), { replace: true });
     } catch {
       // error is already captured in context state
     }
@@ -126,7 +144,8 @@ export default function Register() {
       className="relative flex min-h-screen items-center justify-center overflow-hidden bg-zinc-950 px-4 py-10"
     >
       {/* ── Real 3D Canvas Background ── */}
-      <Interactive3DBackground />
+      {!prefersReducedMotion && window.matchMedia("(min-width: 900px)").matches &&
+        <Suspense fallback={null}><Interactive3DBackground /></Suspense>}
 
       {/* ── Background Grid & Scanner ── */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -222,6 +241,7 @@ export default function Register() {
               >
                 <input
                   required
+                  autoComplete="name"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                   onFocus={() => setIsFocused("name")}
@@ -244,6 +264,7 @@ export default function Register() {
               >
                 <input
                   type="email"
+                  autoComplete="email"
                   required
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
@@ -267,6 +288,7 @@ export default function Register() {
               >
                 <input
                   type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
                   required
                   minLength={8}
                   value={form.password}
@@ -316,13 +338,32 @@ export default function Register() {
               )}
             </div>
 
+            <div>
+              <label htmlFor="confirm-password" className="mb-1.5 block text-xs font-medium text-zinc-300">
+                Confirm password
+              </label>
+              <input
+                id="confirm-password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                required
+                value={confirmPassword}
+                onChange={(e) => { setConfirmPassword(e.target.value); setValidationError(""); }}
+                placeholder="Re-enter your password"
+                className="w-full rounded-xl border border-zinc-700/60 bg-zinc-950/70 px-4 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-teal-400/60"
+              />
+              {confirmPassword && confirmPassword !== form.password && (
+                <p className="mt-1 text-xs text-amber-400">Passwords do not match.</p>
+              )}
+            </div>
+
             {/* Role Selection Cards */}
             <div>
               <div className="mb-2 flex items-center justify-between">
                 <label className="text-xs font-medium text-zinc-300">
-                  Select your role(s)
+                  Choose your workspaces
                 </label>
-                <span className="text-[10px] text-zinc-500">Pick one or multiple</span>
+                <span className="text-[10px] text-zinc-500">You can add more later</span>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {ROLE_OPTIONS.map((opt) => {
@@ -333,6 +374,7 @@ export default function Register() {
                       type="button"
                       key={opt.value}
                       onClick={() => toggleRole(opt.value)}
+                      aria-pressed={isSelected}
                       className={`relative flex flex-col items-start rounded-xl border p-2.5 text-left transition-all duration-200 ${
                         isSelected
                           ? "border-teal-400/60 bg-teal-400/[0.1] shadow-[0_0_16px_rgba(45,212,191,0.1)]"
@@ -376,13 +418,13 @@ export default function Register() {
             </div>
 
             {/* Error Message */}
-            {error && (
+            {(validationError || error) && (
               <motion.div
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
                 className="rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-400"
               >
-                {error}
+                <span role="alert">{validationError || error}</span>
               </motion.div>
             )}
 
@@ -432,10 +474,12 @@ export default function Register() {
             <ArrowRight className="h-3.5 w-3.5 text-zinc-500 transition-all duration-300 group-hover:translate-x-0.5 group-hover:text-teal-400" />
           </Link>
 
+          <Link to="/" className="mt-4 block text-center text-xs text-zinc-400 hover:text-teal-400">Back to homepage</Link>
+
           {/* Security footnote badge */}
           <div className="mt-5 flex items-center justify-center gap-1.5 text-[11px] text-zinc-500">
             <ShieldCheck className="h-3.5 w-3.5 text-teal-400/70" />
-            <span>Encrypted credentials & digital rights secured</span>
+            <span>Account authentication</span>
           </div>
         </div>
       </motion.div>

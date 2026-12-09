@@ -20,3 +20,30 @@ apps/ml/__pycache__/
 apps/ml/.venv/
 apps/ml/*.pyc
 *.bak
+apps/api/.polyhub-demo-enabled
+
+# Sensitive environment files
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Dependencies and generated files
+node_modules/
+dist/
+build/
+coverage/
+*.log
+__pycache__/
+.venv/
+venv/
+
+# Private local backups
+/before-*
+/dependency-backup/
+/LandingPage.backup.jsx
+/PolyHub-backups/
+*.tar
+*.dump
+*.backup
+*.sql.gz

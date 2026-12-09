@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 export function useDesignerRepo(user) {
@@ -8,10 +8,11 @@ export function useDesignerRepo(user) {
   const [incomingRequests, setIncomingRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const loaded = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!user) return;
-    setLoading(true);
+    if (!loaded.current) setLoading(true);
     setError(null);
     try {
       const [myModels, myFollowers, myStars, myIncoming] = await Promise.all([
@@ -24,6 +25,7 @@ export function useDesignerRepo(user) {
       setFollowers(myFollowers);
       setStarredModels(myStars);
       setIncomingRequests(myIncoming);
+      loaded.current = true;
     } catch (err) {
       setError(err.message);
     } finally {
@@ -35,8 +37,10 @@ export function useDesignerRepo(user) {
     refresh();
   }, [refresh]);
 
-  async function uploadModel({ file, title, description, category, priceBase, licenseType, tags }) {
+  async function uploadModel({ file, title, description, category, priceBase, licenseType, tags, publish = true }) {
     const fileFormat = file.name.split(".").pop().toLowerCase();
+    if (!["glb", "stl", "obj"].includes(fileFormat)) throw new Error("Choose a GLB, STL or OBJ file.");
+    if (file.size === 0) throw new Error("The selected file is empty.");
     const contentType = fileFormat === "glb" ? "model/gltf-binary" : "application/octet-stream";
 
     // Server now enforces a real 200MB cap (baked into the S3 signature
@@ -56,11 +60,13 @@ export function useDesignerRepo(user) {
       fileSize: file.size,
     });
 
-    await fetch(uploadUrl, {
+    const uploadResponse = await fetch(uploadUrl, {
       method: "PUT",
-      headers: { "Content-Type": contentType },
+      headers: { "Content-Type": contentType, "If-None-Match": "*" },
       body: file,
     });
+
+    if (!uploadResponse.ok) throw new Error(`File upload failed (${uploadResponse.status}). No model was published.`);
 
     const model = await api.post("/catalog/models", {
       title,
@@ -74,9 +80,18 @@ export function useDesignerRepo(user) {
       key,
     });
 
-    await api.post(`/catalog/models/${model.id}/publish`);
+    try {
+      return publish ? await api.post(`/catalog/models/${model.id}/publish`) : model;
+    } catch (failure) {
+      throw new Error("The file was saved as a draft. " + failure.message);
+    } finally {
+      await refresh();
+    }
+  }
+
+  async function publishModel(modelId) {
+    await api.post("/catalog/models/" + encodeURIComponent(modelId) + "/publish");
     await refresh();
-    return model;
   }
 
   async function respondToLicenseRequest(grantId, action) {
@@ -96,6 +111,11 @@ export function useDesignerRepo(user) {
     return result;
   }
 
+  async function saveRoyalty(modelId, royaltyPaisePerUnit) {
+    const result = await api.patch("/manufacturing/models/" + encodeURIComponent(modelId) + "/royalty", { royaltyPaisePerUnit });
+    setModels(old => old.map(model => model.id === modelId ? { ...model, designerRoyaltyPaise: result.designerRoyaltyPaise } : model));
+  }
+
   return {
     models,
     followers,
@@ -105,8 +125,10 @@ export function useDesignerRepo(user) {
     error,
     refresh,
     uploadModel,
+    publishModel,
     respondToLicenseRequest,
     updateModel,
     deleteModel,
+    saveRoyalty,
   };
 }

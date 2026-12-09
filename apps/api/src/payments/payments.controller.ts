@@ -22,8 +22,9 @@ export class PaymentsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER)
   @Post('verify')
-  verify(@Body() dto: VerifyPaymentDto) {
+  verify(@Req() req: any, @Body() dto: VerifyPaymentDto) {
     return this.paymentsService.verifyPayment({
+      buyerId: req.user.userId,
       razorpayOrderId: dto.razorpayOrderId,
       razorpayPaymentId: dto.razorpayPaymentId,
       razorpaySignature: dto.razorpaySignature,

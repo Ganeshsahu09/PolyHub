@@ -9,8 +9,17 @@ async function bootstrap() {
   // req.body still works exactly as before everywhere else.
   const app = await NestFactory.create(AppModule, { rawBody: true });
 
+  const webOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:5174';
+  let webOrigins = [webOrigin];
+  if (process.env.NODE_ENV !== 'production') {
+    const loopback = /^(https?:\/\/)(?:localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.exec(webOrigin);
+    if (loopback) {
+      const [, scheme, port = ''] = loopback;
+      webOrigins = ['localhost', '127.0.0.1', '[::1]'].map(host => scheme + host + port);
+    }
+  }
   app.enableCors({
-    origin: process.env.WEB_ORIGIN ?? 'http://localhost:5173',
+    origin: webOrigins,
     credentials: true,
   });
 

@@ -12,7 +12,7 @@ export function useLiveModels() {
     setLoading(true);
     setError(null);
     return api
-      .get("/catalog/models")
+      .getPublic("/catalog/models")
       .then(setModels)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
@@ -25,27 +25,21 @@ export function useLiveModels() {
   return { models, loading, error, refresh };
 }
 
-export function useModel(modelId) {
-  const [model, setModel] = useState(null);
-  const [viewUrl, setViewUrl] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+export function useModel(modelId, owner = false) {
+  const [request, setRequest] = useState(0);
+  const [result, setResult] = useState(null);
+  const refresh = () => setRequest(sequence => sequence + 1);
+  const path = (owner ? "/catalog/my-models/" : "/catalog/models/") + encodeURIComponent(modelId);
 
   useEffect(() => {
-    if (!modelId) return;
-    setLoading(true);
-    setError(null);
-    Promise.all([
-      api.get(`/catalog/models/${modelId}`),
-      api.get(`/catalog/models/${modelId}/view-url`),
-    ])
-      .then(([modelData, urlData]) => {
-        setModel(modelData);
-        setViewUrl(urlData.url);
-      })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [modelId]);
-
-  return { model, viewUrl, loading, error };
+    let current = true;
+    const pending = owner ? api.get(path) : api.getPublic(path);
+    pending.then(
+      model => { if (current) setResult({ model, path, request }); },
+      error => { if (current) setResult({ error: error.message, path, request }); },
+    );
+    return () => { current = false; };
+  }, [path, owner, request]);
+  if (result?.path !== path || result.request !== request) return { loading: true, refresh };
+  return { ...result, loading: false, refresh };
 }

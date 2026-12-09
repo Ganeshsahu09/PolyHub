@@ -1,81 +1,29 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { MlService } from '../ml/ml.service';
-import { CreateOrderDto } from './dto/create-order.dto';
-import { ModelStatus, OrderStatus } from '@prisma/client';
+import { OrderStatus, PaymentStatus } from '@prisma/client';
+import { AcceptQuoteDto, AcceptReplacementQuoteDto, ReplacementLocationDto, ReplacementPrinterDto } from '../manufacturing/manufacturing.dto';
+import { acceptedQuoteSelect, ManufacturingService } from '../manufacturing/manufacturing.service';
+import { orderEligibility, orderMatchingInclude, requiredPrinterId } from '../matching/order-eligibility';
+import { assessPrinter, matchingPrinterSelect } from '../matching/printer-eligibility';
+import { requireManufacturingPayment } from './manufacturing-payment';
+import { buyerPaymentSelect } from '../payments/buyer-payment-select';
+import { fulfillmentTransaction } from './fulfillment-transaction';
 
 @Injectable()
 export class OrdersService {
   constructor(
     private prisma: PrismaService,
     private notifications: NotificationsService,
-    private ml: MlService,
+    private manufacturing: ManufacturingService,
   ) {}
 
-  async create(buyerId: string, dto: CreateOrderDto) {
-    const model = await this.prisma.model3D.findUnique({
-      where: { id: dto.modelId },
-    });
-    if (!model || model.status !== ModelStatus.LIVE) {
-      throw new NotFoundException('Model not available for order');
+  async create(buyerId: string, dto: AcceptQuoteDto, demoKey?: string) {
+    const { order, created } = await this.manufacturing.acceptQuote(buyerId, dto, demoKey);
+    if (created && !order.isDemo) {
+      const buyer = await this.prisma.user.findUnique({ where: { id: buyerId }, select: { email: true } });
+      if (buyer) void this.notifications.orderPlaced(buyer.email, order.id);
     }
-
-    let priceModifier = 0;
-    let variantMaterial: string | null = null;
-    if (dto.variantId) {
-      const variant = await this.prisma.modelVariant.findUnique({
-        where: { id: dto.variantId },
-      });
-      if (!variant || variant.modelId !== dto.modelId) {
-        throw new BadRequestException('Invalid variant for this model');
-      }
-      priceModifier = Number(variant.priceModifier);
-      variantMaterial = variant.material;
-    }
-
-    const unitPrice = Number(model.priceBase) + priceModifier;
-    const estimatedCost = unitPrice * dto.quantity;
-
-    // Best-effort real print-time estimate. Doesn't touch estimatedCost —
-    // that stays the designer's sale price, exactly as before. This is a
-    // separate, additive prediction of how long the print will actually
-    // take, using real geometry when the model has it (STL uploads only
-    // for now) and falling back to the ML service's own heuristic
-    // otherwise (never blocks order creation if the ML service is down).
-    let estimatedPrintTimeMin: number | null = null;
-    if (model.volumeMm3) {
-      const estimate = await this.ml.estimatePrintJob({
-        volumeMm3: model.volumeMm3,
-        surfaceAreaMm2: model.surfaceAreaMm2,
-        boundingBoxX: model.boundingBoxX,
-        boundingBoxY: model.boundingBoxY,
-        boundingBoxZ: model.boundingBoxZ,
-        material: variantMaterial ?? 'PLA',
-      });
-      if (estimate) {
-        estimatedPrintTimeMin = Math.round(estimate.predictedTimeMin);
-      }
-    }
-
-    const order = await this.prisma.order.create({
-      data: {
-        buyerId,
-        modelId: dto.modelId,
-        variantId: dto.variantId,
-        quantity: dto.quantity,
-        shippingAddress: dto.shippingAddress,
-        estimatedCost,
-        estimatedPrintTimeMin,
-        status: OrderStatus.PENDING,
-      },
-    });
-
-    const buyer = await this.prisma.user.findUnique({ where: { id: buyerId } });
-    if (buyer) {
-      this.notifications.orderPlaced(buyer.email, order.id);
-    }
-
     return order;
   }
 
@@ -83,14 +31,22 @@ export class OrdersService {
     return this.prisma.order.findMany({
       where: { buyerId },
       orderBy: { createdAt: 'desc' },
-      include: { model: true, payment: true, printJob: true },
+      include: {
+        model: true, payment: { select: buyerPaymentSelect }, printJob: { include: { shipment: true } },
+        quote: { select: acceptedQuoteSelect }, _count: { select: { declinedAssignments: true } },
+        fulfillmentQuote: { select: acceptedQuoteSelect }, quoteRevisions: { orderBy: { revision: 'asc' } },
+      },
     });
   }
 
   async findOne(id: string, buyerId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id },
-      include: { model: true, payment: true, printJob: true },
+      include: {
+        model: true, payment: { select: buyerPaymentSelect }, printJob: { include: { shipment: true } },
+        quote: { select: acceptedQuoteSelect }, _count: { select: { declinedAssignments: true } },
+        fulfillmentQuote: { select: acceptedQuoteSelect }, quoteRevisions: { orderBy: { revision: 'asc' } },
+      },
     });
     if (!order || order.buyerId !== buyerId) {
       throw new NotFoundException('Order not found');
@@ -103,50 +59,68 @@ export class OrdersService {
     if (order.status !== OrderStatus.PENDING) {
       throw new BadRequestException('Only pending orders can be cancelled');
     }
-    return this.prisma.order.update({
-      where: { id },
+    if (order.payment && order.payment.status !== PaymentStatus.SIMULATED_PAID) {
+      throw new BadRequestException('Payment exists; contact support before cancelling');
+    }
+    const changed = await this.prisma.order.updateMany({
+      where: { id, status: OrderStatus.PENDING, OR: [{ payment: null }, { payment: { is: { status: PaymentStatus.SIMULATED_PAID } } }] },
       data: { status: OrderStatus.CANCELLED },
     });
+    if (changed.count !== 1) throw new BadRequestException('Order changed; refresh and try again');
+    return this.findOne(id, buyerId);
   }
 
-  async assignPrinter(orderId: string, buyerId: string, printerId: string) {
-    const order = await this.findOne(orderId, buyerId);
-    if (order.status !== OrderStatus.PENDING) {
-      throw new BadRequestException('Order is not awaiting a printer match');
-    }
-
-    const printer = await this.prisma.printerProfile.findUnique({
-      where: { userId: printerId },
+  async assignPrinter(orderId: string, buyerId: string, printerId: string, remote?: string) {
+    const printJob = await fulfillmentTransaction(this.prisma, async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        include: orderMatchingInclude,
+      });
+      if (!order || order.buyerId !== buyerId) throw new NotFoundException('Order not found');
+      if (order.status !== OrderStatus.PENDING) throw new BadRequestException('Order is not awaiting a printer match');
+      requireManufacturingPayment(order.payment?.status, remote, order.isDemo);
+      const required = requiredPrinterId(order);
+      if (required && printerId !== required) throw new BadRequestException('Accept a replacement quote before changing printers');
+      const printer = await tx.printerProfile.findUnique({ where: { userId: printerId }, select: matchingPrinterSelect });
+      if (!printer) throw new BadRequestException('Selected printer is unavailable');
+      const eligibility = assessPrinter(printer, orderEligibility(order));
+      if (eligibility.unavailable.length) throw new BadRequestException(eligibility.unavailable.join(' '));
+      const changed = await tx.order.updateMany({ where: { id: orderId, status: OrderStatus.PENDING }, data: { status: OrderStatus.MATCHED } });
+      if (changed.count !== 1) throw new BadRequestException('Order status changed. Refresh and try again.');
+      return tx.printJob.create({ data: { orderId, printerId, assignedAt: new Date() } });
     });
-    if (!printer || !printer.isVerified) {
-      throw new BadRequestException('Selected printer is not eligible');
-    }
-
-    await this.prisma.order.update({
-      where: { id: orderId },
-      data: { status: OrderStatus.MATCHED },
-    });
-
-    const printJob = await this.prisma.printJob.create({
-      data: { orderId, printerId },
-    });
-
     const buyer = await this.prisma.user.findUnique({ where: { id: buyerId } });
-    if (buyer) {
-      this.notifications.orderMatched(buyer.email, orderId);
-    }
-
+    if (buyer && !buyer.demoKey) this.notifications.orderMatched(buyer.email, orderId);
     return printJob;
   }
 
-  async confirmDelivery(orderId: string, buyerId: string) {
-    const order = await this.findOne(orderId, buyerId);
-    if (order.status !== OrderStatus.SHIPPED) {
-      throw new BadRequestException('Order must be shipped before it can be marked delivered');
-    }
-    return this.prisma.order.update({
-      where: { id: orderId },
-      data: { status: OrderStatus.DELIVERED },
+  replacementQuote(orderId: string, buyerId: string, dto: ReplacementPrinterDto, remote?: string) {
+    return this.manufacturing.issueReplacement(buyerId, orderId, dto, remote);
+  }
+
+  replacementOptions(orderId: string, buyerId: string, dto: ReplacementLocationDto, remote?: string) {
+    return this.manufacturing.compareReplacement(buyerId, orderId, dto, remote);
+  }
+
+  acceptReplacement(orderId: string, buyerId: string, dto: AcceptReplacementQuoteDto, remote?: string) {
+    return this.manufacturing.acceptReplacement(buyerId, orderId, dto, remote);
+  }
+
+  async confirmDelivery(orderId: string, buyerId: string, remote?: string) {
+    return fulfillmentTransaction(this.prisma, async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: orderId, buyerId },
+        select: { status: true, isDemo: true, payment: { select: { status: true } } },
+      });
+      if (!order) throw new NotFoundException('Order not found');
+      requireManufacturingPayment(order.payment?.status, remote, order.isDemo);
+      if (order.status !== OrderStatus.SHIPPED) {
+        throw new BadRequestException('Order must be dispatched before delivery can be confirmed');
+      }
+      return tx.order.update({
+        where: { id: orderId, buyerId, status: OrderStatus.SHIPPED },
+        data: { status: OrderStatus.DELIVERED, deliveredAt: new Date() },
+      });
     });
   }
 }
